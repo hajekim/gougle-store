@@ -1,0 +1,284 @@
+"""Zero-billing invariant tests for Phase 1 data, AGENTS schema, and OKF v0.3 bundle."""
+
+from __future__ import annotations
+
+import json
+from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
+
+from phase1_data.generate_data import (
+    KST,
+    OFFLINE_CHANNEL_IDS,
+    SEED,
+    generate_dataset,
+    round_vat_supply,
+    write_dataset,
+)
+from phase1_data.sync_agents_schema import build_agents_records, export_agents_jsonl
+from phase1_data.validate_okf import validate_okf_bundle
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+OKF_BUNDLE_DIR = REPO_ROOT / "okf_bundle"
+
+
+def test_deterministic_generation_and_header_item_proration() -> None:
+    ds1 = generate_dataset(SEED)
+    ds2 = generate_dataset(SEED)
+    assert ds1.expected_ground_truth == ds2.expected_ground_truth
+
+    items_by_order: dict[str, list[dict]] = defaultdict(list)
+    for item in ds1.order_items:
+        assert item["item_gross_krw"] == item["unit_price_krw"] * item["quantity"]
+        items_by_order[item["order_id"]].append(item)
+
+    for order in ds1.orders:
+        items = items_by_order[order["order_id"]]
+        assert items, f"Order {order['order_id']} has no items"
+        assert order["gross_order_amount_krw"] == sum(i["item_gross_krw"] for i in items)
+        assert order["company_coupon_krw"] == sum(i["item_company_coupon_krw"] for i in items)
+        assert order["platform_coupon_krw"] == sum(i["item_platform_coupon_krw"] for i in items)
+        assert (
+            order["customer_paid_krw"]
+            == order["gross_order_amount_krw"]
+            - order["company_coupon_krw"]
+            - order["platform_coupon_krw"]
+        )
+
+
+def test_channel_and_return_domain_invariants() -> None:
+    ds = generate_dataset(SEED)
+    order_events: dict[str, list[dict]] = defaultdict(list)
+    order_by_id: dict[str, dict] = {}
+    for row in ds.orders:
+        order_events[row["order_id"]].append(row)
+        order_by_id[row["order_id"]] = row
+
+        if row["platform_coupon_krw"] > 0:
+            assert row["channel_id"] == "naver_smartstore"
+        if row["channel_id"] in OFFLINE_CHANNEL_IDS:
+            assert row["payment_method"] != "naverpay"
+
+    for oid, evts in order_events.items():
+        if len(evts) > 1:
+            assert evts[0]["channel_id"] == "own_app"
+            kst_day = (
+                datetime.fromisoformat(evts[0]["ordered_at"].replace("Z", "+00:00"))
+                .astimezone(KST)
+                .date()
+                .isoformat()
+            )
+            assert kst_day == "2026-08-15", f"Unexpected PG duplicate date on {oid}: {kst_day}"
+
+    item_by_id = {i["order_item_id"]: i for i in ds.order_items}
+    for item in ds.order_items:
+        order = order_by_id[item["order_id"]]
+        if item["item_platform_coupon_krw"] > 0:
+            assert order["channel_id"] == "naver_smartstore"
+
+    for ret in ds.returns_claims:
+        order = order_by_id[ret["order_id"]]
+        item = item_by_id[ret["order_item_id"]]
+        if order["channel_id"] in OFFLINE_CHANNEL_IDS:
+            assert ret["return_reason"] != "shipping_delay"
+        if ret["refund_status"] == "completed":
+            assert ret["completed_date"] != ""
+        else:
+            assert ret["completed_date"] == ""
+        assert (
+            ret["refund_amount_krw"]
+            == item["item_gross_krw"] - item["item_company_coupon_krw"]
+        )
+
+
+def test_vat_accounting_and_mart_reconciliation() -> None:
+    ds = generate_dataset(SEED)
+    assert round_vat_supply(110000) == 100000
+    assert round_vat_supply(249000) == 226364
+
+    truth = ds.expected_ground_truth
+    assert truth["kst_utc_boundary_real_orders"] >= 4
+    assert truth["pg_webhook_incident_2026_08_15"]["affected_order_count"] == 18
+    assert truth["pg_webhook_incident_2026_08_15"]["duplicate_extra_rows"] == 24
+    assert truth["pg_webhook_incident_2026_08_15"]["duplicate_gross_inflation_krw"] > 0
+
+    for month, totals in truth["monthly_totals"].items():
+        month_rows = [r for r in ds.mart_monthly if r["revenue_month"] == month]
+        assert sum(r["gmv_krw"] for r in month_rows) == totals["gmv_krw"]
+        assert (
+            sum(r["net_recognized_revenue_krw"] for r in month_rows)
+            == totals["net_recognized_revenue_krw"]
+        )
+        assert (
+            sum(r["completed_refund_supply_krw"] for r in month_rows)
+            == totals["completed_refund_supply_krw"]
+        )
+        assert sum(r["company_coupon_krw"] for r in month_rows) == totals["company_coupon_krw"]
+
+
+def test_three_level_supplier_hierarchy_and_blast_radius() -> None:
+    ds = generate_dataset(SEED)
+    sup_map = {s["supplier_id"]: s for s in ds.suppliers}
+
+    assert sup_map["SUP-OEM-01"]["tier"] == "oem"
+    assert sup_map["SUP-OEM-01"]["parent_supplier_id"] == "SUP-SUB-01"
+    assert sup_map["SUP-SUB-01"]["tier"] == "subsidiary"
+    assert sup_map["SUP-SUB-01"]["parent_supplier_id"] == "SUP-HOLD-01"
+    assert sup_map["SUP-HOLD-01"]["tier"] == "holding"
+    assert sup_map["SUP-HOLD-01"]["parent_supplier_id"] == ""
+    assert sup_map["SUP-SUB-02"]["parent_supplier_id"] == "SUP-HOLD-01"
+
+    br = ds.expected_ground_truth["blast_radius_aug_2026"]
+    assert br["aug_high_defective_return_count"] >= 16
+    assert br["sibling_subsidiary_open_vip_order_count"] >= 8
+    assert len(br["sibling_subsidiary_open_vip_customer_ids"]) >= 6
+
+
+def test_okf_bundle_validation_manifest_and_zero_curation_loss(tmp_path: Path) -> None:
+    res = validate_okf_bundle(OKF_BUNDLE_DIR, require_all_tiers=True)
+    assert res.errors == []
+    assert res.manifest["document_count"] == 13
+    assert set(res.manifest["tiers_present"]) == {
+        "deprecated",
+        "human-reviewed",
+        "unverified",
+    }
+
+    all_okf_text = "\n".join(
+        p.read_text(encoding="utf-8") for p in sorted(OKF_BUNDLE_DIR.rglob("*.md"))
+    )
+    ds = generate_dataset(SEED)
+    expected_krw = f"{ds.expected_ground_truth['pg_webhook_incident_2026_08_15']['duplicate_gross_inflation_krw']:,}"
+    for required_token in (
+        "재무총괄(Finance Controller)",
+        expected_krw,
+        "distinct_customers",
+        "Asia/Seoul",
+        "UNION ALL",
+        "own_app",
+        "naver_smartstore",
+        "offline_store",
+        "electronics",
+        "living",
+        "beauty",
+        "tosspay",
+        "naverpay",
+        "kakaopay",
+        "card",
+        "defective",
+        "change_of_mind",
+        "shipping_delay",
+        "completed",
+        "pending",
+        "rejected",
+        "high",
+        "medium",
+        "low",
+    ):
+        assert required_token in all_okf_text, f"Missing token in OKF bundle: {required_token}"
+
+    # Production-safe default allows single-tier bundle when require_all_tiers=False
+    mini = tmp_path / "mini_okf"
+    mini.mkdir()
+    (mini / "index.md").write_text(
+        """---
+okf_version: "0.3"
+title: "Mini Index"
+status: "stable"
+generated:
+  at: "2026-09-20T00:00:00Z"
+verified:
+  at: "2026-09-20T01:00:00Z"
+  by: "owner"
+---
+# Mini
+""",
+        encoding="utf-8",
+    )
+    (mini / "log.md").write_text(
+        """---
+okf_version: "0.3"
+title: "Mini Log"
+status: "stable"
+generated:
+  at: "2026-09-20T00:00:00Z"
+verified:
+  at: "2026-09-20T01:00:00Z"
+  by: "owner"
+---
+## 2026-09-20
+- Initial
+""",
+        encoding="utf-8",
+    )
+    assert validate_okf_bundle(mini, require_all_tiers=False).errors == []
+    assert len(validate_okf_bundle(mini, require_all_tiers=True).errors) == 1
+
+
+def test_okf_validator_rejects_broken_footnote_and_bad_log_order(tmp_path: Path) -> None:
+    bad = tmp_path / "bad_okf"
+    bad.mkdir()
+    (bad / "index.md").write_text(
+        """---
+okf_version: "0.3"
+title: "Bad Index"
+status: "deprecated"
+generated:
+  at: "2026-09-20T00:00:00Z"
+---
+Broken footnote[^missing].
+""",
+        encoding="utf-8",
+    )
+    (bad / "log.md").write_text(
+        """---
+okf_version: "0.3"
+title: "Bad Log"
+status: "stable"
+generated:
+  at: "2026-09-20T00:00:00Z"
+---
+## 2026-01-01
+- Older
+## 2026-09-20
+- Newer
+""",
+        encoding="utf-8",
+    )
+    res = validate_okf_bundle(bad)
+    joined = "\n".join(res.errors)
+    assert "superseded_by" in joined
+    assert "footnote reference" in joined
+    assert "newest-first" in joined
+
+
+def test_agents_schema_dry_run_jsonl_and_write_dataset(tmp_path: Path) -> None:
+    out_dir = tmp_path / "agents_jsonl"
+    records = build_agents_records(project_id="<PROJECT_ID>")
+    export_agents_jsonl(records, out_dir)
+
+    expected_tables = {"ROOT", "SKILL_USE", "DBT_MODEL", "DBT_COLUMN", "DBT_DEPENDENCY"}
+    assert {p.stem for p in out_dir.glob("*.jsonl")} == expected_tables
+
+    models = [json.loads(line) for line in (out_dir / "DBT_MODEL.jsonl").read_text(encoding="utf-8").splitlines()]
+    columns = [json.loads(line) for line in (out_dir / "DBT_COLUMN.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(models) == 8
+    model_ids = {m["unique_id"] for m in models}
+    assert sum(1 for uid in model_ids if uid.startswith("source.guoglestore.")) == 7
+    assert "model.guoglestore.mart_retail_net_revenue_monthly" in model_ids
+
+    for m in models:
+        assert isinstance(m["meta"], dict)
+        assert {"owner", "grain", "resource_type", "object_type", "primary_key"} <= set(m["meta"])
+
+    for col in columns:
+        assert col["model_unique_id"] in model_ids
+    dc_col = next(c for c in columns if c["column_name"] == "distinct_customers")
+    assert "Non-additive" in dc_col["description"]
+    assert "SUM(distinct_customers)" in dc_col["description"]
+
+    gen_dir = tmp_path / "gen"
+    write_dataset(generate_dataset(SEED), gen_dir)
+    assert len(list((gen_dir / "csv").glob("*.csv"))) == 8
+    assert len(list((gen_dir / "docs").glob("*.md"))) == 5
+    assert (gen_dir / "expected_ground_truth.json").is_file()
