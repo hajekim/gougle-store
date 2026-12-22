@@ -1,4 +1,4 @@
-"""A2A Protocol v1.0 server wrapping GuogleStore analytics, Blast Radius, and CQRS HITL."""
+"""A2A Protocol (v1.0 + v0.3.0) server wrapping GuogleStore analytics, Blast Radius, and CQRS HITL."""
 
 from __future__ import annotations
 
@@ -138,7 +138,7 @@ def build_agent_card(base_url: str | None = None) -> AgentCard:
                 id="supply_blast_radius",
                 name="Supply-Chain Blast Radius Graph",
                 description=(
-                    "Traverse variable-depth supplier hierarchies (1..3 hops up, 0..3 hops down) "
+                    "Traverse variable-depth supplier hierarchies (1..3 hops up, 1..3 hops down) "
                     "from defective returns to sibling-subsidiary open paid VIP orders."
                 ),
                 tags=["spanner-graph", "networkx", "blast-radius", "supply-chain"],

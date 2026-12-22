@@ -20,7 +20,7 @@ This package implements the **Parts 5 & 6** enterprise deployment and domain exp
 The official **Cloud Spanner Emulator does NOT support Spanner Graph** (`CREATE PROPERTY GRAPH` or ISO GQL queries). Spanner Graph is available only on managed **Cloud Spanner Enterprise** and **Enterprise Plus** instances.
 
 To preserve a zero-billing local verification workflow:
-- `spanner_graph_schema.sql` and `spanner_blast_radius.gql` provide the exact production GoogleSQL DDL and ISO GQL bidirectional variable-length traversal query (`Return -> SKU -> Supplier -[:SUBSIDIARY_OF]->{1,3} Holding <-[:SUBSIDIARY_OF]-{0,3} SiblingSupplier <-[:SUPPLIED_BY]- SKU <-[:ITEM_FOR_SKU]- OpenItem -[:ITEM_IN_ORDER]-> OpenOrder(paid) -[:PLACED_BY]-> VIPCustomer`).
+- `spanner_graph_schema.sql` and `spanner_blast_radius.gql` provide the exact production GoogleSQL DDL and ISO GQL bidirectional variable-length traversal query (`Return -> SKU -> Supplier -[:SUBSIDIARY_OF]->{1,3} Holding <-[:SUBSIDIARY_OF]-{1,3} SiblingSupplier <-[:SUPPLIED_BY]- SKU <-[:ITEM_FOR_SKU]- OpenItem -[:ITEM_IN_ORDER]-> OpenOrder(paid) -[:PLACED_BY]-> VIPCustomer`).
 - `local_graph_engine.py` loads the deterministic Phase 1 CSVs (`generated/csv/`) into a typed `networkx.MultiDiGraph` and executes the exact same bidirectional variable-length traversal locally with zero cloud billing.
 
 ### Local-to-Spanner Enterprise Promotion Criteria
