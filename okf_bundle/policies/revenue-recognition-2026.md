@@ -8,6 +8,7 @@ generated:
 verified:
   at: "2026-09-20T10:00:00Z"
   by: "human:finance-controller"
+lob_scope: ["finance"]
 tags: ["policy", "accounting", "vat", "stable"]
 ---
 

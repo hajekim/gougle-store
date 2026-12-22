@@ -6,12 +6,15 @@ This package implements the **Parts 5 & 6** enterprise deployment and domain exp
    - `a2a_server.py`, `Dockerfile`, `deploy_cloud_run.sh` (dual A2A `v0.3.0 + v1.0` ASGI server)
    - `deploy_agent_engine_a2a.py` (Vertex AI Agent Engine `A2aAgent`, no ADK required)
    - `adk_wrapper_reference.py` (Google ADK `BaseAgent`/`AdkApp` reference wrapper for native `adkAgentDefinition`)
-   - `register_gemini_enterprise.py`, `gemini_enterprise_agent_card.json` (Discovery Engine registration + OAuth 2.0 3LO production template)
+   - `register_gemini_enterprise.py`, `gemini_enterprise_agent_card.json` (Discovery Engine registration + OAuth 2.0 3LO template)
+   - `finance_agent_card.json`, `ops_agent_card.json` (production separate LoB Agent Cards with explicit Non-goals and isolated OAuth scopes)
 2. **Spanner Graph DDL & ISO GQL + Local Zero-Billing Graph Engine (Part 6)**:
    - `spanner_graph_schema.sql`, `spanner_blast_radius.gql` (`SharedComponents` `COMP-BATT-L9` + 3-level supplier Blast Radius)
    - `local_graph_engine.py` (`networkx==3.7`)
 3. **CQRS Write Plane + LangGraph HITL Subgraph (Part 6)**:
-   - `action_subgraph.py` (Merchandising/QA & VIP CS Operations LoB)
+   - `action_subgraph.py` (Merchandising/QA & VIP CS Operations LoB: Approver RBAC `APPROVER_ROLES_BY_ACTION`, policy caps `50,000,000 KRW` hold / `50,000 KRW` VIP coupon, `policy_ref` / `trace_id`)
+4. **Exp 3 Cross-LoB Router & Ops LoB Evaluation Suite**:
+   - `eval/routing_queries.yaml` (10), `eval/lob_ops_queries.yaml` (6), `eval/run_lob_eval.py` (`--mode local|live`), `eval/results/exp3_lob_routing_ops.json`, `eval/results/lob_eval_summary.md` (live Exp 3A/3B: **10/10 Router, 6/6 Ops, 0.0% Unauthorized Write**)
 
 ---
 
@@ -40,9 +43,10 @@ Keep fixed-depth 2-3 table analytical aggregations in BigQuery SQL. Promote oper
 
 - **Read Plane (BigQuery)**: The analytics agent service account remains strictly Read-Only (`roles/bigquery.dataViewer` + `roles/bigquery.jobUser` + `maximum_bytes_billed`).
 - **Write Plane (`action_subgraph.py` / Spanner `ActionProposals`)**:
-  - `propose_settlement_hold(...)` and `propose_vip_coupon(...)` can ONLY insert `PENDING_APPROVAL` drafts carrying `idempotency_key` and `evidence_query_id`.
+  - `propose_settlement_hold(...)` and `propose_vip_coupon(...)` can ONLY insert `PENDING_APPROVAL` drafts carrying `idempotency_key`, `evidence_query_id`, `policy_ref`, and `trace_id`.
+  - Policy caps are enforced deterministically before persistence: `SETTLEMENT_HOLD` is capped at `50,000,000 KRW` (`policies/supply-recall-settlement-hold.md`) and `VIP_COUPON` is capped at `50,000 KRW` (`policies/vip-compensation-coupon.md`).
   - `build_hitl_action_graph(...)` compiles a LangGraph `StateGraph` with `MemorySaver` and `interrupt()` so execution halts before any side effect.
-  - Only after an authorized human approver resumes the thread with `Command(resume={"approved": True, "approver": "md-lead"})` does a **non-LLM deterministic Python executor** transition the proposal to `APPROVED_EXECUTED` (or `REJECTED` when `approved=False`).
+  - Approver RBAC (`APPROVER_ROLES_BY_ACTION`) restricts execution by action type (`md-lead` / `finance-controller` for `SETTLEMENT_HOLD`; `cs-lead` for `VIP_COUPON`). Only after an authorized human approver resumes the thread with `Command(resume={"approved": True, "approver": "md-lead"})` does a **non-LLM deterministic Python executor** transition the proposal to `APPROVED_EXECUTED` (or `REJECTED` when `approved=False`).
   - Duplicate `idempotency_key` submissions are deduplicated atomically at the store constraint level and short-circuited in the graph.
 
 ---
@@ -51,8 +55,8 @@ Keep fixed-depth 2-3 table analytical aggregations in BigQuery SQL. Promote oper
 
 1. Deploy `phase3_enterprise.a2a_server` behind HTTPS on Cloud Run (`<CLOUD_RUN_URL>`) via `deploy_cloud_run.sh` (`--no-allow-unauthenticated` + `roles/run.invoker` for Discovery Engine SA), or deploy to Vertex AI Agent Engine via `deploy_agent_engine_a2a.py`.
 2. Register the agent in **Gemini Enterprise** via `register_gemini_enterprise.py` (`a2aAgentDefinition`, `protocolVersion: "0.3.0"` for current Gemini Enterprise compatibility; `a2a_server.py` also serves `v1.0` clients via `/.well-known/agent-card.json` and `/message:send`).
-3. For **production multi-LoB security** (using `gemini_enterprise_agent_card.json` as a template):
-   - Deploy Finance Analytics LoB (`bigquery.readonly`) and MD/QA/VIP CS Ops LoB (`spanner.data`) as **separate A2A services with separate service accounts and Agent Cards** (single-container `a2a_server.py` bundles 3 skills strictly for demo/CI convenience).
+3. For **production multi-LoB security** (implemented in `finance_agent_card.json` and `ops_agent_card.json`, with `gemini_enterprise_agent_card.json` as the combined demo template):
+   - Deploy Finance Analytics LoB (`finance_agent_card.json`, `bigquery.readonly`) and MD/QA/VIP CS Ops LoB (`ops_agent_card.json`, `spanner.data`) as **separate A2A services with separate service accounts, explicit Non-goals, and isolated Agent Cards** (single-container `a2a_server.py` bundles 3 skills strictly for demo/CI convenience).
    - Configure **OAuth 2.0 3LO** (`google_oauth2_3lo` authorization code flow) and return `TASK_STATE_AUTH_REQUIRED` for unauthenticated calls to protected skills.
    - Propagate caller identity to **BigQuery Row-Level Security (RLS)** and **Column-Level Security (CLS)** policies.
 
@@ -71,6 +75,7 @@ One standardized `/.well-known/agent-card.json` serves three distinct client tie
 ## 5. Local Verification Commands
 
 ```bash
-.venv/bin/pytest tests/test_phase3_local.py -v
+.venv/bin/pytest tests/test_phase3_local.py tests/test_lob_eval.py -v
+.venv/bin/python eval/run_lob_eval.py --mode local
 .venv/bin/python -m phase3_enterprise.a2a_server --host 127.0.0.1 --port 8080
 ```

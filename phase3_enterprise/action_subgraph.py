@@ -31,6 +31,24 @@ class ActionType(str, Enum):
     VIP_COUPON = "VIP_COUPON"
 
 
+SETTLEMENT_HOLD_MAX_KRW = 50_000_000
+VIP_COUPON_MAX_KRW = 50_000
+
+APPROVER_ROLES_BY_ACTION: dict[ActionType, frozenset[str]] = {
+    ActionType.SETTLEMENT_HOLD: frozenset({"md-lead", "finance-controller"}),
+    ActionType.VIP_COUPON: frozenset({"cs-lead"}),
+}
+
+
+def _is_authorized_approver(action_type: ActionType, approver: str) -> bool:
+    allowed_roles = APPROVER_ROLES_BY_ACTION[action_type]
+    normalized = approver.strip()
+    if normalized in allowed_roles:
+        return True
+    prefix = normalized.split(":", 1)[0].strip()
+    return prefix in allowed_roles
+
+
 class ActionDraft(BaseModel):
     """Structured operational action proposal persisted in the CQRS write store."""
 
@@ -40,6 +58,8 @@ class ActionDraft(BaseModel):
     target_entity_id: str
     payload: dict[str, Any]
     evidence_query_id: str
+    policy_ref: str = ""
+    trace_id: str = ""
     status: ActionStatus = ActionStatus.PENDING_APPROVAL
     proposed_by: str = "guoglestore-agent"
     approver: str | None = None
@@ -63,6 +83,8 @@ class ActionGraphState(TypedDict, total=False):
     action_type: str
     idempotency_key: str
     evidence_query_id: str
+    policy_ref: str
+    trace_id: str
     proposed_by: str
     params: dict[str, Any]
     proposal_id: str
@@ -96,6 +118,8 @@ class ActionProposalStore:
                     target_entity_id TEXT NOT NULL,
                     payload_json TEXT NOT NULL,
                     evidence_query_id TEXT NOT NULL,
+                    policy_ref TEXT NOT NULL DEFAULT '',
+                    trace_id TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL CHECK (
                         status IN ('PENDING_APPROVAL', 'APPROVED_EXECUTED', 'REJECTED')
                     ),
@@ -117,6 +141,8 @@ class ActionProposalStore:
             target_entity_id=row["target_entity_id"],
             payload=json.loads(row["payload_json"]),
             evidence_query_id=row["evidence_query_id"],
+            policy_ref=row["policy_ref"],
+            trace_id=row["trace_id"],
             status=ActionStatus(row["status"]),
             proposed_by=row["proposed_by"],
             approver=row["approver"],
@@ -169,9 +195,10 @@ class ActionProposalStore:
                     """
                     INSERT INTO action_proposals (
                         proposal_id, idempotency_key, action_type, target_entity_id,
-                        payload_json, evidence_query_id, status, proposed_by,
-                        approver, execution_receipt, created_at, decided_at, executed_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, NULL)
+                        payload_json, evidence_query_id, policy_ref, trace_id,
+                        status, proposed_by, approver, execution_receipt,
+                        created_at, decided_at, executed_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, NULL)
                     """,
                     (
                         draft.proposal_id,
@@ -180,6 +207,8 @@ class ActionProposalStore:
                         draft.target_entity_id,
                         json.dumps(draft.payload, ensure_ascii=False, sort_keys=True),
                         draft.evidence_query_id,
+                        draft.policy_ref,
+                        draft.trace_id,
                         draft.status.value,
                         draft.proposed_by,
                         draft.created_at,
@@ -247,10 +276,17 @@ def propose_settlement_hold(
     evidence_query_id: str,
     idempotency_key: str,
     proposed_by: str = "guoglestore-agent",
+    policy_ref: str = "",
+    trace_id: str = "",
 ) -> tuple[ActionDraft, bool]:
     """Create a PENDING_APPROVAL supplier settlement hold draft without executing it."""
     if hold_amount_krw <= 0:
         raise ValueError("hold_amount_krw must be positive.")
+    if hold_amount_krw > SETTLEMENT_HOLD_MAX_KRW:
+        raise ValueError(
+            f"hold_amount_krw ({hold_amount_krw}) exceeds OKF policy cap "
+            f"({SETTLEMENT_HOLD_MAX_KRW} KRW)."
+        )
     if not supplier_id.strip() or not idempotency_key.strip() or not evidence_query_id.strip():
         raise ValueError("supplier_id, idempotency_key, and evidence_query_id are required.")
 
@@ -265,6 +301,8 @@ def propose_settlement_hold(
             "reason": reason,
         },
         evidence_query_id=evidence_query_id,
+        policy_ref=policy_ref,
+        trace_id=trace_id,
         status=ActionStatus.PENDING_APPROVAL,
         proposed_by=proposed_by,
         created_at=_utc_now_iso(),
@@ -281,12 +319,19 @@ def propose_vip_coupon(
     evidence_query_id: str,
     idempotency_key: str,
     proposed_by: str = "guoglestore-agent",
+    policy_ref: str = "",
+    trace_id: str = "",
 ) -> tuple[ActionDraft, bool]:
     """Create a PENDING_APPROVAL VIP apology coupon draft without issuing coupons."""
     if not customer_ids:
         raise ValueError("customer_ids must be non-empty.")
     if coupon_amount_krw <= 0:
         raise ValueError("coupon_amount_krw must be positive.")
+    if coupon_amount_krw > VIP_COUPON_MAX_KRW:
+        raise ValueError(
+            f"coupon_amount_krw ({coupon_amount_krw}) exceeds OKF policy cap "
+            f"({VIP_COUPON_MAX_KRW} KRW)."
+        )
     if not idempotency_key.strip() or not evidence_query_id.strip():
         raise ValueError("idempotency_key and evidence_query_id are required.")
 
@@ -304,6 +349,8 @@ def propose_vip_coupon(
             "reason": reason,
         },
         evidence_query_id=evidence_query_id,
+        policy_ref=policy_ref,
+        trace_id=trace_id,
         status=ActionStatus.PENDING_APPROVAL,
         proposed_by=proposed_by,
         created_at=_utc_now_iso(),
@@ -321,6 +368,8 @@ def build_hitl_action_graph(
         action_type = ActionType(state["action_type"])
         params = state["params"]
         proposed_by = state.get("proposed_by", "guoglestore-agent")
+        policy_ref = state.get("policy_ref", "")
+        trace_id = state.get("trace_id", "")
 
         if action_type == ActionType.SETTLEMENT_HOLD:
             draft, created = propose_settlement_hold(
@@ -331,6 +380,8 @@ def build_hitl_action_graph(
                 evidence_query_id=state["evidence_query_id"],
                 idempotency_key=state["idempotency_key"],
                 proposed_by=proposed_by,
+                policy_ref=policy_ref,
+                trace_id=trace_id,
             )
         else:
             draft, created = propose_vip_coupon(
@@ -341,6 +392,8 @@ def build_hitl_action_graph(
                 evidence_query_id=state["evidence_query_id"],
                 idempotency_key=state["idempotency_key"],
                 proposed_by=proposed_by,
+                policy_ref=policy_ref,
+                trace_id=trace_id,
             )
 
         return {
@@ -369,6 +422,8 @@ def build_hitl_action_graph(
                 "target_entity_id": proposal.target_entity_id,
                 "payload": proposal.payload,
                 "evidence_query_id": proposal.evidence_query_id,
+                "policy_ref": proposal.policy_ref,
+                "trace_id": proposal.trace_id,
                 "status": proposal.status.value,
             }
         )
@@ -385,6 +440,15 @@ def build_hitl_action_graph(
             raise ValueError("Missing approver in deterministic executor.")
 
         if state.get("decision_approved"):
+            proposal = store.get_by_proposal_id(proposal_id)
+            if proposal is None:
+                raise KeyError(f"Unknown proposal_id: {proposal_id}")
+            if not _is_authorized_approver(proposal.action_type, approver):
+                allowed = sorted(APPROVER_ROLES_BY_ACTION[proposal.action_type])
+                raise PermissionError(
+                    f"Approver {approver!r} is not authorized to approve "
+                    f"{proposal.action_type.value}; allowed roles: {allowed}."
+                )
             receipt = f"EXEC-{proposal_id}"
             updated = store.transition_status(
                 proposal_id,

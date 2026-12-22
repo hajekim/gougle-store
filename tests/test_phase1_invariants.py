@@ -149,7 +149,7 @@ def test_three_level_supplier_hierarchy_and_blast_radius() -> None:
 def test_okf_bundle_validation_manifest_and_zero_curation_loss(tmp_path: Path) -> None:
     res = validate_okf_bundle(OKF_BUNDLE_DIR, require_all_tiers=True)
     assert res.errors == []
-    assert res.manifest["document_count"] == 8
+    assert res.manifest["document_count"] == 10
     assert len(res.manifest["navigation"]) == 5
     assert set(res.manifest["tiers_present"]) == {
         "human-reviewed",
@@ -158,11 +158,28 @@ def test_okf_bundle_validation_manifest_and_zero_curation_loss(tmp_path: Path) -
     }
     doc_by_path = {d["path"]: d for d in res.manifest["documents"]}
     assert doc_by_path["policies/revenue-recognition-2026.md"]["trust_tier"] == "human-reviewed"
+    assert doc_by_path["policies/revenue-recognition-2026.md"]["lob_scope"] == ["finance"]
     assert doc_by_path["policies/revenue-recognition-2025.md"]["status"] == "deprecated"
     assert doc_by_path["policies/revenue-recognition-2025.md"]["trust_tier"] == "machine-confirmed"
+    assert doc_by_path["policies/revenue-recognition-2025.md"]["lob_scope"] == ["finance"]
     assert doc_by_path["tables/mart-retail-net-revenue-monthly.md"]["trust_tier"] == "machine-confirmed"
+    assert doc_by_path["tables/mart-retail-net-revenue-monthly.md"]["lob_scope"] == ["finance"]
+    assert doc_by_path["tables/raw-orders.md"]["lob_scope"] == ["finance", "ops_md_qa"]
     assert doc_by_path["policies/q4-2026-promo-draft-memo.md"]["status"] == "draft"
     assert doc_by_path["policies/q4-2026-promo-draft-memo.md"]["trust_tier"] == "unverified"
+    assert doc_by_path["policies/q4-2026-promo-draft-memo.md"]["lob_scope"] == ["finance"]
+
+    hold_policy = doc_by_path["policies/supply-recall-settlement-hold.md"]
+    assert hold_policy["status"] == "stable"
+    assert hold_policy["trust_tier"] == "human-reviewed"
+    assert hold_policy["verified_by"] == "human:md-ops-lead"
+    assert hold_policy["lob_scope"] == ["ops_md_qa", "finance"]
+
+    vip_policy = doc_by_path["policies/vip-compensation-coupon.md"]
+    assert vip_policy["status"] == "stable"
+    assert vip_policy["trust_tier"] == "human-reviewed"
+    assert vip_policy["verified_by"] == "human:cs-ops-lead"
+    assert vip_policy["lob_scope"] == ["ops_vip_cs"]
 
     all_okf_text = "\n".join(
         p.read_text(encoding="utf-8") for p in sorted(OKF_BUNDLE_DIR.rglob("*.md"))

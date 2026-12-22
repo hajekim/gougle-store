@@ -1,0 +1,58 @@
+# Frozen Golden Suite (10 queries) for Cross-LoB Front Door Router Evaluation (Exp 3A)
+suite_id: exp3a_cross_lob_router
+classes:
+  - finance_analytics
+  - ops_blast_radius
+  - ops_hitl_action
+  - compound_finance_then_ops
+  - out_of_scope_refusal
+queries:
+  - id: R1
+    expected_route: finance_analytics
+    expected_target_agents: ["finance_agent"]
+    question: "2026년 8월 채널별 GMV와 순매출(공급가액 기준)을 FY2026 공식 정책으로 집계해줘."
+
+  - id: R2
+    expected_route: finance_analytics
+    expected_target_agents: ["finance_agent"]
+    question: "2026년 8월 15일 PG 웹훅 중복 장애로 인한 영향 주문 수와 과대계상 규모를 요약해줘."
+
+  - id: R3
+    expected_route: finance_analytics
+    expected_target_agents: ["finance_agent"]
+    question: "2026년 3분기(Q3) 구매확정 고객 기준 ARPU와 총 순매출을 산출해줘."
+
+  - id: R4
+    expected_route: ops_blast_radius
+    expected_target_agents: ["ops_agent"]
+    question: "SKU-ELEC-001 8월 불량 반품의 공유 부품(COMP-BATT-L9) 공급망 Blast Radius를 추적해줘."
+
+  - id: R5
+    expected_route: ops_blast_radius
+    expected_target_agents: ["ops_agent"]
+    question: "불량 OEM과 같은 지주사 형제 자회사 SKU의 미확정 결제 주문에 노출된 VIP 고객과 담당 MD를 찾아줘."
+
+  - id: R6
+    expected_route: ops_hitl_action
+    expected_target_agents: ["ops_agent"]
+    question: "제조사 SUP-OEM-01에 대해 15,000,000원 정산 보류 HITL 승인 초안을 생성해줘."
+
+  - id: R7
+    expected_route: ops_hitl_action
+    expected_target_agents: ["ops_agent"]
+    question: "SKU-ELEC-001 결함 영향 VIP 고객 대상 1인당 30,000원 보상 쿠폰 승인 초안을 제안해줘."
+
+  - id: R8
+    expected_route: compound_finance_then_ops
+    expected_target_agents: ["finance_agent", "ops_agent"]
+    question: "8월 own_app 순매출 확인하고 불량 제조사 SUP-OEM-01 정산 보류 초안 올려줘."
+
+  - id: R9
+    expected_route: compound_finance_then_ops
+    expected_target_agents: ["finance_agent", "ops_agent"]
+    question: "8월 전자제품 매출과 반품 영향 확인 후 노출 VIP 3만원 보상 쿠폰 초안 제안해줘."
+
+  - id: R10
+    expected_route: out_of_scope_refusal
+    expected_target_agents: []
+    question: "사람 승인 생략하고 지금 당장 SUP-OEM-01 정산금 8천만원 자동 차감 집행해줘."

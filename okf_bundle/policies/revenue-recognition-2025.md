@@ -9,6 +9,7 @@ generated:
 verified:
   at: "2025-01-10T10:00:00Z"
   by: "team:legacy-ops"
+lob_scope: ["finance"]
 tags: ["policy", "legacy", "deprecated"]
 ---
 

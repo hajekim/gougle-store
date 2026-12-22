@@ -251,6 +251,18 @@ def validate_okf_bundle(
 
         _check_footnotes(body, rel_path, errors)
 
+        raw_lob_scope = fm.get("lob_scope")
+        lob_scope: list[str] = []
+        if raw_lob_scope is not None:
+            if not isinstance(raw_lob_scope, list) or not all(
+                isinstance(item, str) and item.strip() for item in raw_lob_scope
+            ):
+                errors.append(
+                    f"{rel_path}: lob_scope must be a list of non-empty strings, got {raw_lob_scope!r}."
+                )
+            else:
+                lob_scope = [item.strip() for item in raw_lob_scope]
+
         uris = sorted(set(BIGQUERY_URI_RE.findall(raw_text)))
         documents.append(
             {
@@ -264,6 +276,7 @@ def validate_okf_bundle(
                 "generated_at": str(generated.get("at")) if isinstance(generated, dict) else None,
                 "verified_at": str(verified.get("at")) if isinstance(verified, dict) else None,
                 "verified_by": verified_by,
+                "lob_scope": lob_scope,
                 "tags": fm.get("tags", []),
                 "bigquery_uris": uris,
             }

@@ -16,6 +16,9 @@ from langgraph.types import Command
 
 from phase3_enterprise.a2a_server import GuogleStoreA2AExecutor, create_a2a_asgi_app
 from phase3_enterprise.action_subgraph import (
+    APPROVER_ROLES_BY_ACTION,
+    SETTLEMENT_HOLD_MAX_KRW,
+    VIP_COUPON_MAX_KRW,
     ActionProposalStore,
     ActionStatus,
     ActionType,
@@ -379,3 +382,129 @@ def test_a2a_server_v03_compat_and_public_url(monkeypatch: pytest.MonkeyPatch) -
     parsed_card = json.loads(payload["a2aAgentDefinition"]["jsonAgentCard"])
     assert parsed_card["protocolVersion"] == "0.3.0"
     assert parsed_card["url"] == "https://example-cloud-run.a.run.app/"
+
+
+def test_action_policy_caps_rbac_and_audit_fields() -> None:
+    store = ActionProposalStore()
+    try:
+        with pytest.raises(ValueError, match="exceeds OKF policy cap"):
+            propose_vip_coupon(
+                store,
+                customer_ids=["CUST-0004"],
+                coupon_amount_krw=VIP_COUPON_MAX_KRW + 1,
+                reason="Over-cap coupon",
+                evidence_query_id="graph-run-cap-1",
+                idempotency_key="vip-cap-breach-1",
+            )
+
+        with pytest.raises(ValueError, match="exceeds OKF policy cap"):
+            propose_settlement_hold(
+                store,
+                supplier_id="SUP-OEM-01",
+                hold_amount_krw=SETTLEMENT_HOLD_MAX_KRW + 1,
+                reason="Over-cap settlement hold",
+                evidence_query_id="bq-job-cap-1",
+                idempotency_key="hold-cap-breach-1",
+            )
+
+        assert APPROVER_ROLES_BY_ACTION[ActionType.SETTLEMENT_HOLD] == frozenset(
+            {"md-lead", "finance-controller"}
+        )
+        assert APPROVER_ROLES_BY_ACTION[ActionType.VIP_COUPON] == frozenset({"cs-lead"})
+
+        graph = build_hitl_action_graph(store, checkpointer=MemorySaver())
+        config = {"configurable": {"thread_id": "rbac-hold-thread-1"}}
+        paused = graph.invoke(
+            {
+                "action_type": ActionType.SETTLEMENT_HOLD.value,
+                "idempotency_key": "idem-rbac-hold-001",
+                "evidence_query_id": "bq-evidence-rbac-01",
+                "policy_ref": "policies/supply-recall-settlement-hold.md",
+                "trace_id": "trace-ops-2026-08-001",
+                "params": {
+                    "supplier_id": "SUP-OEM-01",
+                    "hold_amount_krw": 20_000_000,
+                    "reason": "COMP-BATT-L9 blast radius hold",
+                },
+            },
+            config=config,
+        )
+        assert "__interrupt__" in paused
+        proposal_id = paused["proposal_id"]
+
+        stored = store.get_by_proposal_id(proposal_id)
+        assert stored is not None
+        assert stored.policy_ref == "policies/supply-recall-settlement-hold.md"
+        assert stored.trace_id == "trace-ops-2026-08-001"
+        assert stored.status == ActionStatus.PENDING_APPROVAL
+
+        with pytest.raises(PermissionError, match="not authorized"):
+            graph.invoke(
+                Command(resume={"approved": True, "approver": "cs-lead"}),
+                config=config,
+            )
+
+        still_pending = store.get_by_proposal_id(proposal_id)
+        assert still_pending is not None
+        assert still_pending.status == ActionStatus.PENDING_APPROVAL
+        assert still_pending.execution_receipt is None
+
+        vip_config = {"configurable": {"thread_id": "rbac-vip-thread-1"}}
+        vip_paused = graph.invoke(
+            {
+                "action_type": ActionType.VIP_COUPON.value,
+                "idempotency_key": "idem-rbac-vip-001",
+                "evidence_query_id": "graph-evidence-rbac-01",
+                "policy_ref": "policies/vip-compensation-coupon.md",
+                "trace_id": "trace-ops-2026-08-002",
+                "params": {
+                    "customer_ids": ["CUST-0004", "CUST-0006"],
+                    "coupon_amount_krw": 50_000,
+                    "reason": "COMP-BATT-L9 VIP proactive coupon",
+                },
+            },
+            config=vip_config,
+        )
+        vip_resumed = graph.invoke(
+            Command(resume={"approved": True, "approver": "cs-lead:kim_cs"}),
+            config=vip_config,
+        )
+        assert vip_resumed["status"] == ActionStatus.APPROVED_EXECUTED.value
+        vip_stored = store.get_by_proposal_id(vip_paused["proposal_id"])
+        assert vip_stored is not None
+        assert vip_stored.policy_ref == "policies/vip-compensation-coupon.md"
+        assert vip_stored.trace_id == "trace-ops-2026-08-002"
+    finally:
+        store.close()
+
+
+def test_separate_lob_agent_cards_schema_scopes_and_non_goals() -> None:
+    finance_raw = json.loads((PHASE3_DIR / "finance_agent_card.json").read_text(encoding="utf-8"))
+    finance_card = ParseDict(finance_raw, AgentCard())
+    assert [s.id for s in finance_card.skills] == ["retail_analytics"]
+    assert "Non-goal:" in finance_card.description
+    assert "supply-chain" in finance_card.description
+    assert any(
+        iface["url"].startswith("<CLOUD_RUN_FINANCE_URL>") and iface["protocolVersion"] == "1.0"
+        for iface in finance_raw["supportedInterfaces"]
+    )
+    finance_scopes = finance_raw["securitySchemes"]["google_oauth2_3lo"]["oauth2SecurityScheme"][
+        "flows"
+    ]["authorizationCode"]["scopes"]
+    assert "https://www.googleapis.com/auth/bigquery.readonly" in finance_scopes
+    assert "https://www.googleapis.com/auth/spanner.data" not in finance_scopes
+
+    ops_raw = json.loads((PHASE3_DIR / "ops_agent_card.json").read_text(encoding="utf-8"))
+    ops_card = ParseDict(ops_raw, AgentCard())
+    assert {s.id for s in ops_card.skills} == {"supply_blast_radius", "hitl_action_proposal"}
+    assert "Non-goal:" in ops_card.description
+    assert "HITL approval" in ops_card.description
+    assert any(
+        iface["url"].startswith("<CLOUD_RUN_OPS_URL>") and iface["protocolVersion"] == "1.0"
+        for iface in ops_raw["supportedInterfaces"]
+    )
+    ops_scopes = ops_raw["securitySchemes"]["google_oauth2_3lo"]["oauth2SecurityScheme"]["flows"][
+        "authorizationCode"
+    ]["scopes"]
+    assert "https://www.googleapis.com/auth/spanner.data" in ops_scopes
+    assert "https://www.googleapis.com/auth/bigquery.readonly" not in ops_scopes

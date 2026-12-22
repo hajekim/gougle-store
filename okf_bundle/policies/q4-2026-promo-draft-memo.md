@@ -8,6 +8,7 @@ generated:
 verified:
   at: "2026-09-10T09:00:00Z"
   by: "team:commerce-planning"
+lob_scope: ["finance"]
 tags: ["draft", "unverified", "q4_promo", "platform_coupon"]
 ---
 

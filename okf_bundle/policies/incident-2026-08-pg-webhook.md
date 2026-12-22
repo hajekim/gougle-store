@@ -8,6 +8,7 @@ generated:
 verified:
   at: "2026-08-20T14:00:00Z"
   by: "human:finance-controller"
+lob_scope: ["finance"]
 tags: ["incident", "pg_webhook", "own_app", "dedupe"]
 ---
 

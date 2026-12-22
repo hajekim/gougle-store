@@ -8,6 +8,7 @@ generated:
 verified:
   at: "2026-09-20T10:00:00Z"
   by: "process:dbt-ci"
+lob_scope: ["finance", "ops_md_qa"]
 tags: ["table", "raw", "dedupe", "fanout"]
 ---
 
