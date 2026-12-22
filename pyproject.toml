@@ -21,7 +21,7 @@ dependencies = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["phase1_data*"]
+include = ["phase1_data*", "phase2_agent*", "eval*", "phase3_enterprise*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
