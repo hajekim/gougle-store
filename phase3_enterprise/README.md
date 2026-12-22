@@ -62,7 +62,7 @@ Keep fixed-depth 2-3 table analytical aggregations in BigQuery SQL. Promote oper
 
 One standardized `/.well-known/agent-card.json` serves three distinct client tiers without duplicating business logic:
 
-1. **Enterprise Portal (Gemini Enterprise)**: Organization-wide employee chat interface discovering skills via A2A v1.0 + OAuth 2.0 3LO + BigQuery RLS/CLS.
+1. **Enterprise Portal (Gemini Enterprise)**: Organization-wide employee chat interface discovering skills via A2A (`v0.3.0 / v1.0`) + OAuth 2.0 3LO + BigQuery RLS/CLS.
 2. **Team Multi-Agent Orchestrator (LangGraph / ADK Supervisor)**: MD and Finance team workflows calling this service as a remote A2A sub-agent and combining its Blast Radius output with Slack approval notifications and Spanner HITL write-back.
 3. **Personal Developer / Analyst Copilot (CLI / IDE)**: Individual engineers or analysts invoking the same A2A endpoint (directly via A2A client or through an MCP-to-A2A bridge) to verify revenue figures or Blast Radius impact while authoring SQL or notebooks.
 

@@ -20,7 +20,7 @@ FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n?(.*)\Z", re.DOTALL)
 FOOTNOTE_DEF_RE = re.compile(r"^\[\^([^\]]+)\]:", re.MULTILINE)
 FOOTNOTE_REF_RE = re.compile(r"\[\^([^\]]+)\](?!:)")
 LOG_DATE_HEADING_RE = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2})\b", re.MULTILINE)
-BIGQUERY_URI_RE = re.compile(r"bigquery://[^\s`)\"'>]+")
+BIGQUERY_URI_RE = re.compile(r"bigquery://[^\s`)\"']+")
 
 
 @dataclass
