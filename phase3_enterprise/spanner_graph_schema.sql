@@ -114,6 +114,8 @@ CREATE TABLE ActionProposals (
   target_entity_id STRING(128) NOT NULL,
   payload_json JSON NOT NULL,
   evidence_query_id STRING(128) NOT NULL,
+  policy_ref STRING(256) NOT NULL DEFAULT (''),
+  trace_id STRING(128) NOT NULL DEFAULT (''),
   status STRING(32) NOT NULL,
   proposed_by STRING(128) NOT NULL,
   approver STRING(128),
