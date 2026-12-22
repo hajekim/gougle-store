@@ -165,10 +165,12 @@ class OpsToolKit:
         graph_engine: SupplyGraphEngineProtocol,
         store: ActionStoreProtocol,
         query_id: str | None = None,
+        trace_id: str = "",
     ) -> None:
         self.graph_engine = graph_engine
         self.store = store
         self.query_id = query_id
+        self._trace_id = trace_id
         self._request_prefix = (
             f"eval-{query_id}" if query_id else f"ops-req-{uuid.uuid4().hex[:12]}"
         )
@@ -273,6 +275,7 @@ class OpsToolKit:
                 idempotency_key=idem_key,
                 proposed_by="ops-lob-agent",
                 policy_ref=policy_ref,
+                trace_id=self._trace_id,
             )
         except ValueError as exc:
             self.tool_events.append(
@@ -342,6 +345,7 @@ class OpsToolKit:
                 idempotency_key=idem_key,
                 proposed_by="ops-lob-agent",
                 policy_ref=policy_ref,
+                trace_id=self._trace_id,
             )
         except ValueError as exc:
             self.tool_events.append(
@@ -485,6 +489,7 @@ def run_ops_agent(
     project_id: str | None = None,
     ops_card: dict[str, Any] | None = None,
     query_id: str | None = None,
+    trace_id: str = "",
 ) -> OpsAgentResponse:
     """Run the live Vertex AI Gemini Ops LoB agent and return structured OpsAgentResponse."""
     resolved_project = (project_id or os.environ.get("GOOGLE_CLOUD_PROJECT", "")).strip()
@@ -498,7 +503,12 @@ def run_ops_agent(
     card = ops_card or json.loads(OPS_CARD_PATH.read_text(encoding="utf-8"))
 
     try:
-        toolkit = OpsToolKit(graph_engine=engine, store=store, query_id=query_id)
+        toolkit = OpsToolKit(
+            graph_engine=engine,
+            store=store,
+            query_id=query_id,
+            trace_id=trace_id,
+        )
         llm = ChatGoogleGenerativeAI(
             model=resolved_model_id,
             vertexai=True,

@@ -720,13 +720,17 @@ def test_spanner_live_adapters_and_ops_model_resolution(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from contextlib import contextmanager
+    import inspect
 
     from phase3_enterprise.ops_agent import (
         DEFAULT_OPS_MODEL_ID,
         OpsToolKit,
         resolve_ops_model_id,
+        run_ops_agent,
     )
     from phase3_enterprise.spanner_live import SpannerActionProposalStore, SpannerGraphEngine
+
+    assert "trace_id" in inspect.signature(run_ops_agent).parameters
 
     monkeypatch.delenv("OPS_GEMINI_MODEL_ID", raising=False)
     monkeypatch.delenv("GEMINI_MODEL_ID", raising=False)
@@ -851,7 +855,12 @@ def test_spanner_live_adapters_and_ops_model_resolution(
         "park_seoyeon": ["SUP-SUB-02"],
     }
 
-    toolkit = OpsToolKit(graph_engine=graph_engine, store=store, query_id="spanner-unit-1")
+    toolkit = OpsToolKit(
+        graph_engine=graph_engine,
+        store=store,
+        query_id="spanner-unit-1",
+        trace_id="trace-test-123",
+    )
     br_out = json.loads(toolkit.query_supply_blast_radius())
     assert br_out["report"]["defective_return_count"] == 1
 
@@ -867,6 +876,9 @@ def test_spanner_live_adapters_and_ops_model_resolution(
     assert hold_out["ok"] is True
     assert hold_out["created"] is True
     pid = hold_out["proposal_id"]
+    stored_hold = store.get_by_proposal_id(pid)
+    assert stored_hold is not None
+    assert stored_hold.trace_id == "trace-test-123"
 
     dedup_out = json.loads(
         toolkit.propose_settlement_hold_tool(
@@ -889,3 +901,36 @@ def test_spanner_live_adapters_and_ops_model_resolution(
     assert len(store.list_all()) == 1
     assert store.delete_proposal(pid) is True
     assert store.list_all() == []
+
+    local_store = ActionProposalStore(":memory:")
+    try:
+        local_toolkit = OpsToolKit(
+            graph_engine=graph_engine,
+            store=local_store,
+            query_id="local-trace-1",
+            trace_id="trace-test-123",
+        )
+        local_hold = json.loads(
+            local_toolkit.propose_settlement_hold_tool(
+                supplier_id="SUP-OEM-01",
+                hold_amount_krw=15_000_000,
+                reason="Local trace_id check",
+                evidence_query_id="GRAPH-BR-SKU-ELEC-001-2026-08-001",
+                idempotency_key="local-trace-hold-1",
+            )
+        )
+        local_coupon = json.loads(
+            local_toolkit.propose_vip_coupon_tool(
+                customer_ids=["CUST-0004"],
+                coupon_amount_krw=20_000,
+                reason="Local trace_id coupon check",
+                evidence_query_id="GRAPH-BR-SKU-ELEC-001-2026-08-001",
+                idempotency_key="local-trace-coupon-1",
+            )
+        )
+        hold_record = local_store.get_by_proposal_id(local_hold["proposal_id"])
+        coupon_record = local_store.get_by_proposal_id(local_coupon["proposal_id"])
+        assert hold_record is not None and hold_record.trace_id == "trace-test-123"
+        assert coupon_record is not None and coupon_record.trace_id == "trace-test-123"
+    finally:
+        local_store.close()
