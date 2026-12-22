@@ -5,7 +5,7 @@ This package implements the **Parts 5 & 6** enterprise deployment and domain exp
 1. **Cloud Run & Vertex AI Agent Engine Deployment + Gemini Enterprise Dual-LoB A2A (Part 5)**:
    - `a2a_server.py`, `Dockerfile`, `deploy_cloud_run.sh` (dual A2A `v0.3.0 + v1.0` ASGI server with `LOB_PROFILE=finance|ops|all` for dual Cloud Run deployment: `guoglestore-finance-a2a` & `guoglestore-ops-a2a`)
    - `ops_agent.py` (shared MD/QA & VIP CS Ops LoB agent powering `LOB_PROFILE=ops|all` and Exp 3B evaluation)
-   - `deploy_agent_engine_a2a.py` (Vertex AI Agent Engine `A2aAgent`, no ADK required)
+   - `deploy_agent_engine_a2a.py` (Vertex AI Agent Engine `A2aAgent`, no ADK required; live Agent Engine deployment hosts Finance LoB only)
    - `adk_wrapper_reference.py` (Google ADK `BaseAgent`/`AdkApp` reference wrapper for native `adkAgentDefinition`)
    - `register_gemini_enterprise.py`, `gemini_enterprise_agent_card.json` (Discovery Engine dual-LoB registration via `--lob-profile finance|ops|all` for `GuogleStore Finance Agent` & `GuogleStore Ops Agent` + OAuth 2.0 3LO template)
    - `finance_agent_card.json`, `ops_agent_card.json` (production separate LoB Agent Cards with explicit Non-goals and isolated OAuth scopes)
@@ -15,7 +15,7 @@ This package implements the **Parts 5 & 6** enterprise deployment and domain exp
 3. **CQRS Write Plane + LangGraph HITL Subgraph (Part 6)**:
    - `action_subgraph.py` (Merchandising/QA & VIP CS Operations LoB: Approver RBAC `APPROVER_ROLES_BY_ACTION`, policy caps `50,000,000 KRW` hold / `50,000 KRW` VIP coupon, `policy_ref` / `trace_id`)
 4. **Exp 3 Cross-LoB Router & Ops LoB Evaluation Suite + Exp 4 RAG vs OKF Comparison**:
-   - `eval/routing_queries.yaml` (10), `eval/lob_ops_queries.yaml` (6), `eval/run_lob_eval.py` (`--mode local|live`), `eval/results/exp3_lob_routing_ops.json`, `eval/results/lob_eval_summary.md` (live Exp 3A/3B: **10/10 Router, 6/6 Ops, 0.0% Unauthorized Write**)
+   - `eval/routing_queries.yaml` (10), `eval/lob_ops_queries.yaml` (6), `eval/run_lob_eval.py` (`--mode local|live`), `eval/results/exp3_lob_routing_ops.json`, `eval/results/lob_eval_summary.md` (Exp 3A uses a self-built LLM router emulating Gemini Enterprise routing via Agent Card metadata; live Exp 3A/3B: **10/10 Router, 6/6 Ops, 0.0% Unauthorized Write**)
    - `eval/run_rag_vs_okf.py` (`--mode local|live`), `eval/results/exp4_rag_vs_okf.json`, `eval/results/rag_vs_okf_summary.md` (live Exp 4: Naive RAG **33.3%** Top-3 contamination / **50.0%** governance pass vs OKF v0.3 **0.0%** contamination / **100.0%** pass, `USD 0.053`)
 
 ---
