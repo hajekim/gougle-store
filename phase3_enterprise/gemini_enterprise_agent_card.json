@@ -2,7 +2,7 @@
   "name": "GuogleStore Enterprise Retail Agent",
   "description": "Korean retail analytics (BigQuery AGENTS + OKF v0.3), supply-chain Blast Radius graph traversal, and CQRS HITL action proposal drafting.",
   "version": "1.0.0",
-  "documentationUrl": "https://github.com/<ORG>/gougle-agent/tree/main/phase3_enterprise",
+  "documentationUrl": "https://github.com/<ORG>/gougle-store/tree/main/phase3_enterprise",
   "supportedInterfaces": [
     {
       "url": "<CLOUD_RUN_URL>/",

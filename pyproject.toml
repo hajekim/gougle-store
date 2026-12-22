@@ -1,5 +1,5 @@
 [project]
-name = "gougle-agent"
+name = "gougle-store"
 version = "0.1.0"
 description = "GuogleStore Korean Retail Data, BigQuery AGENTS Schema, OKF v0.3, LangGraph Agent, Eval, and Enterprise A2A Reference Implementation"
 readme = "README.md"

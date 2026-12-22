@@ -1,4 +1,4 @@
-# GuogleStore Retail Data & Enterprise Agent Reference (`gougle-agent`)
+# GuogleStore Retail Data & Enterprise Agent Reference (`gougle-store`)
 
 Reference implementation for the 5-part **GuogleStore Korean Retail AI Agent Architecture** series:
 
