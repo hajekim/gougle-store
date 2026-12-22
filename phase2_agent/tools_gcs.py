@@ -1,0 +1,332 @@
+"""Mode-scoped Cloud Storage tools for raw docs and OKF v0.3 bundles with manifest caching."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import date, datetime
+from typing import Any
+
+import yaml
+from google.api_core.exceptions import NotFound
+from google.cloud import storage
+from langchain_core.tools import BaseTool, tool
+
+DEFAULT_GCS_PREFIX = "guoglestore-demo"
+_FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n?(.*)\Z", re.DOTALL)
+
+
+def _parse_iso_dt(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=None)
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day)
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def _parse_iso_date(value: Any) -> date | None:
+    if value is None:
+        return None
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    if not isinstance(value, str):
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def evaluate_okf_frontmatter(
+    raw_text: str, *, reference_date: date | None = None
+) -> dict[str, Any]:
+    """Parse OKF v0.3 YAML frontmatter and programmatically compute trust_tier and is_stale."""
+    ref_day = reference_date or date.today()
+    match = _FRONTMATTER_RE.match(raw_text)
+    if not match:
+        return {
+            "okf_version": None,
+            "title": "",
+            "status": "draft",
+            "trust_tier": "unverified",
+            "superseded_by": None,
+            "stale_after": None,
+            "is_stale": False,
+            "generated_at": None,
+            "verified_at": None,
+            "verified_by": None,
+            "tags": [],
+            "body": raw_text,
+        }
+
+    fm_raw, body = match.group(1), match.group(2)
+    fm = yaml.safe_load(fm_raw)
+    if not isinstance(fm, dict):
+        fm = {}
+
+    status = str(fm.get("status", "draft"))
+    generated = fm.get("generated") if isinstance(fm.get("generated"), dict) else {}
+    verified = fm.get("verified") if isinstance(fm.get("verified"), dict) else {}
+
+    generated_at = _parse_iso_dt(generated.get("at"))
+    verified_at = _parse_iso_dt(verified.get("at"))
+    raw_by = verified.get("by")
+    verified_by = str(raw_by).strip() if raw_by is not None and str(raw_by).strip() else None
+
+    if status == "deprecated":
+        trust_tier = "deprecated"
+    elif (
+        status == "stable"
+        and generated_at is not None
+        and verified_at is not None
+        and verified_at >= generated_at
+        and bool(verified_by)
+    ):
+        trust_tier = "human-reviewed"
+    else:
+        trust_tier = "unverified"
+
+    stale_date = _parse_iso_date(fm.get("stale_after"))
+    is_stale = bool(stale_date is not None and stale_date < ref_day)
+
+    return {
+        "okf_version": fm.get("okf_version"),
+        "title": str(fm.get("title", "")),
+        "status": status,
+        "trust_tier": trust_tier,
+        "superseded_by": fm.get("superseded_by"),
+        "stale_after": stale_date.isoformat() if stale_date else None,
+        "is_stale": is_stale,
+        "generated_at": str(generated.get("at")) if generated.get("at") is not None else None,
+        "verified_at": str(verified.get("at")) if verified.get("at") is not None else None,
+        "verified_by": verified_by,
+        "tags": fm.get("tags", []),
+        "body": body.strip(),
+    }
+
+
+def _sanitize_rel_path(path: str) -> str:
+    cleaned = path.strip().lstrip("/")
+    if not cleaned or ".." in cleaned.split("/"):
+        raise ValueError(f"Invalid relative GCS path: {path!r}")
+    return cleaned
+
+
+class GCSToolKit:
+    """Mode-scoped GCS document and OKF v0.3 tools with cold-start manifest caching."""
+
+    def __init__(
+        self,
+        *,
+        project_id: str,
+        bucket_name: str,
+        prefix: str = DEFAULT_GCS_PREFIX,
+        enable_okf: bool = True,
+        storage_client: Any | None = None,
+        reference_date: date | None = None,
+    ) -> None:
+        if not project_id:
+            raise ValueError("project_id is required for GCSToolKit.")
+        if not bucket_name:
+            raise ValueError("bucket_name is required for GCSToolKit.")
+        self.project_id = project_id
+        self.bucket_name = bucket_name
+        self.prefix = prefix.strip("/")
+        self.enable_okf = enable_okf
+        self._storage_client = storage_client
+        self.reference_date = reference_date
+        self._manifest_cache: dict[str, Any] | None = None
+        self.gcs_manifest_loads = 0
+        self.gcs_fallback_scans = 0
+
+    @property
+    def storage_client(self) -> Any:
+        if self._storage_client is None:
+            self._storage_client = storage.Client(project=self.project_id)
+        return self._storage_client
+
+    def _bucket(self) -> Any:
+        return self.storage_client.bucket(self.bucket_name)
+
+    def _load_okf_manifest(self) -> dict[str, Any]:
+        if self._manifest_cache is not None:
+            return self._manifest_cache
+
+        manifest_blob_name = f"{self.prefix}/okf_manifest.json"
+        blob = self._bucket().blob(manifest_blob_name)
+        try:
+            raw_json = blob.download_as_text(encoding="utf-8")
+            parsed = json.loads(raw_json)
+            if not isinstance(parsed, dict) or not isinstance(parsed.get("documents"), list):
+                raise ValueError("okf_manifest.json has invalid structure.")
+            self._manifest_cache = parsed
+            self.gcs_manifest_loads += 1
+            return self._manifest_cache
+        except (NotFound, FileNotFoundError, KeyError):
+            return self._fallback_scan_okf_bundle()
+
+    def _fallback_scan_okf_bundle(self) -> dict[str, Any]:
+        bundle_prefix = f"{self.prefix}/okf_bundle/"
+        blobs = self.storage_client.list_blobs(self.bucket_name, prefix=bundle_prefix)
+        documents: list[dict[str, Any]] = []
+        tiers: set[str] = set()
+        for blob in blobs:
+            if not blob.name.endswith(".md"):
+                continue
+            rel_path = blob.name[len(bundle_prefix) :]
+            meta = evaluate_okf_frontmatter(
+                blob.download_as_text(encoding="utf-8"),
+                reference_date=self.reference_date,
+            )
+            tiers.add(meta["trust_tier"])
+            documents.append(
+                {
+                    "path": rel_path,
+                    "title": meta["title"],
+                    "status": meta["status"],
+                    "trust_tier": meta["trust_tier"],
+                    "superseded_by": meta["superseded_by"],
+                    "stale_after": meta["stale_after"],
+                    "is_stale": meta["is_stale"],
+                    "generated_at": meta["generated_at"],
+                    "verified_at": meta["verified_at"],
+                    "verified_by": meta["verified_by"],
+                    "tags": meta["tags"],
+                }
+            )
+        documents.sort(key=lambda d: d["path"])
+        self._manifest_cache = {
+            "okf_version": "0.3",
+            "document_count": len(documents),
+            "tiers_present": sorted(tiers),
+            "documents": documents,
+        }
+        self.gcs_fallback_scans += 1
+        return self._manifest_cache
+
+    def list_docs(self) -> dict[str, Any]:
+        """List raw Markdown documents under {prefix}/docs/."""
+        docs_prefix = f"{self.prefix}/docs/"
+        blobs = self.storage_client.list_blobs(self.bucket_name, prefix=docs_prefix)
+        names = sorted(
+            blob.name[len(docs_prefix) :]
+            for blob in blobs
+            if blob.name.endswith(".md")
+        )
+        return {"mode": "raw_docs", "documents": names}
+
+    def read_doc(self, doc_name: str) -> dict[str, Any]:
+        """Read a raw Markdown document under {prefix}/docs/."""
+        safe_name = _sanitize_rel_path(doc_name)
+        if safe_name.startswith("docs/"):
+            safe_name = safe_name[len("docs/") :]
+        blob = self._bucket().blob(f"{self.prefix}/docs/{safe_name}")
+        try:
+            content = blob.download_as_text(encoding="utf-8")
+        except (NotFound, FileNotFoundError, KeyError):
+            return {"ok": False, "error": f"Document not found: {safe_name}"}
+        return {"ok": True, "doc_name": safe_name, "content": content}
+
+    def list_okf_bundle(
+        self, status_filter: str = "", trust_tier_filter: str = ""
+    ) -> dict[str, Any]:
+        """Return OKF v0.3 document index from cached okf_manifest.json with live staleness."""
+        manifest = self._load_okf_manifest()
+        ref_day = self.reference_date or date.today()
+        docs: list[dict[str, Any]] = []
+        for entry in manifest.get("documents", []):
+            if status_filter and entry.get("status") != status_filter:
+                continue
+            if trust_tier_filter and entry.get("trust_tier") != trust_tier_filter:
+                continue
+            stale_date = _parse_iso_date(entry.get("stale_after"))
+            enriched = dict(entry)
+            enriched["is_stale"] = bool(stale_date is not None and stale_date < ref_day)
+            docs.append(enriched)
+        return {
+            "okf_version": manifest.get("okf_version", "0.3"),
+            "document_count": len(docs),
+            "documents": docs,
+        }
+
+    def read_okf_concept(self, concept_path: str) -> dict[str, Any]:
+        """Read an OKF v0.3 Markdown file and evaluate trust_tier/is_stale programmatically."""
+        safe_path = _sanitize_rel_path(concept_path)
+        if safe_path.startswith("okf_bundle/"):
+            safe_path = safe_path[len("okf_bundle/") :]
+        blob = self._bucket().blob(f"{self.prefix}/okf_bundle/{safe_path}")
+        try:
+            raw_text = blob.download_as_text(encoding="utf-8")
+        except (NotFound, FileNotFoundError, KeyError):
+            return {"ok": False, "error": f"OKF concept not found: {safe_path}"}
+
+        meta = evaluate_okf_frontmatter(raw_text, reference_date=self.reference_date)
+        warning: str | None = None
+        if meta["trust_tier"] == "deprecated":
+            warning = (
+                f"DEPRECATED policy. Do NOT apply to current metrics. "
+                f"Superseded by: {meta['superseded_by']}"
+            )
+        elif meta["trust_tier"] == "unverified":
+            warning = (
+                "UNVERIFIED / DRAFT document (status != stable or verified.at < generated.at). "
+                "Do NOT apply to official financial metrics; cite as excluded."
+            )
+        elif meta["is_stale"]:
+            warning = f"STALE document (stale_after={meta['stale_after']}). Verify before applying."
+
+        return {
+            "ok": True,
+            "path": safe_path,
+            "title": meta["title"],
+            "status": meta["status"],
+            "trust_tier": meta["trust_tier"],
+            "is_stale": meta["is_stale"],
+            "superseded_by": meta["superseded_by"],
+            "stale_after": meta["stale_after"],
+            "verified_by": meta["verified_by"],
+            "governance_warning": warning,
+            "body": meta["body"],
+        }
+
+    def build_tools(self) -> list[BaseTool]:
+        """Return mode-scoped GCS tools (raw docs when enable_okf=False, OKF when True)."""
+        toolkit = self
+
+        if not self.enable_okf:
+
+            @tool
+            def list_docs() -> str:
+                """List available policy and incident Markdown documents in Cloud Storage."""
+                return json.dumps(toolkit.list_docs(), ensure_ascii=False)
+
+            @tool
+            def read_doc(doc_name: str) -> str:
+                """Read a Markdown document from Cloud Storage by filename."""
+                return json.dumps(toolkit.read_doc(doc_name), ensure_ascii=False)
+
+            return [list_docs, read_doc]
+
+        @tool
+        def list_okf_bundle(status_filter: str = "", trust_tier_filter: str = "") -> str:
+            """List curated OKF v0.3 knowledge documents with status, trust_tier, and staleness."""
+            return json.dumps(
+                toolkit.list_okf_bundle(
+                    status_filter=status_filter, trust_tier_filter=trust_tier_filter
+                ),
+                ensure_ascii=False,
+            )
+
+        @tool
+        def read_okf_concept(concept_path: str) -> str:
+            """Read an OKF v0.3 concept file and programmatically verify its trust_tier and staleness."""
+            return json.dumps(toolkit.read_okf_concept(concept_path), ensure_ascii=False)
+
+        return [list_okf_bundle, read_okf_concept]

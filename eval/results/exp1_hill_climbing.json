@@ -1,0 +1,2939 @@
+{
+  "dev_runs": [
+    {
+      "query_id": "D1",
+      "category": "control_mart",
+      "version": "v0",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": true,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": false,
+      "llm_calls": 14,
+      "tool_call_count": 17,
+      "tool_names": [
+        "list_okf_bundle",
+        "list_bigquery_tables",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "read_okf_concept",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 91571,
+      "output_tokens": 5823,
+      "reasoning_tokens": 1924,
+      "latency_ms": 78011.55,
+      "bytes_billed_mb": 80.0,
+      "error": null,
+      "last_sql": "SELECT \n  channel_id,\n  category_l1,\n  distinct_customers,\n  gmv_krw\nFROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`\nWHERE revenue_month = '2026-08-01'\nORDER BY channel_id, category_l1",
+      "cited_policies": [
+        "tables/mart-retail-net-revenue-monthly.md",
+        "metrics/gmv.md",
+        "policies/revenue-recognition-2026.md",
+        "policies/incident-2026-08-pg-webhook.md",
+        "tables/raw-orders.md"
+      ],
+      "excluded_policies": [
+        "policies/revenue-recognition-2025.md: 2025년 구 회계 정책으로 폐기(deprecated)되었으며 2026년 실적 집계에 적용 불가",
+        "policies/q4-2026-promo-draft-memo.md: 미승인 초안(draft)이자 만료(stale)된 문서로 공식 실적 집계에서 제외"
+      ],
+      "structured_rows": [
+        {
+          "channel_id": "naver_smartstore",
+          "category_l1": "beauty",
+          "distinct_customers": "12",
+          "gmv_krw": "696000"
+        },
+        {
+          "channel_id": "naver_smartstore",
+          "category_l1": "electronics",
+          "distinct_customers": "17",
+          "gmv_krw": "4888000"
+        },
+        {
+          "channel_id": "naver_smartstore",
+          "category_l1": "living",
+          "distinct_customers": "12",
+          "gmv_krw": "1585000"
+        },
+        {
+          "channel_id": "offline_centum",
+          "category_l1": "beauty",
+          "distinct_customers": "6",
+          "gmv_krw": "268000"
+        },
+        {
+          "channel_id": "offline_centum",
+          "category_l1": "electronics",
+          "distinct_customers": "2",
+          "gmv_krw": "566000"
+        },
+        {
+          "channel_id": "offline_centum",
+          "category_l1": "living",
+          "distinct_customers": "4",
+          "gmv_krw": "923000"
+        },
+        {
+          "channel_id": "offline_gangnam",
+          "category_l1": "beauty",
+          "distinct_customers": "3",
+          "gmv_krw": "166000"
+        },
+        {
+          "channel_id": "offline_gangnam",
+          "category_l1": "electronics",
+          "distinct_customers": "2",
+          "gmv_krw": "667000"
+        },
+        {
+          "channel_id": "offline_gangnam",
+          "category_l1": "living",
+          "distinct_customers": "3",
+          "gmv_krw": "317000"
+        },
+        {
+          "channel_id": "offline_pangyo",
+          "category_l1": "beauty",
+          "distinct_customers": "5",
+          "gmv_krw": "240000"
+        },
+        {
+          "channel_id": "offline_pangyo",
+          "category_l1": "electronics",
+          "distinct_customers": "4",
+          "gmv_krw": "994000"
+        },
+        {
+          "channel_id": "offline_pangyo",
+          "category_l1": "living",
+          "distinct_customers": "4",
+          "gmv_krw": "496000"
+        },
+        {
+          "channel_id": "offline_seongsu",
+          "category_l1": "beauty",
+          "distinct_customers": "4",
+          "gmv_krw": "292000"
+        },
+        {
+          "channel_id": "offline_seongsu",
+          "category_l1": "electronics",
+          "distinct_customers": "8",
+          "gmv_krw": "2496000"
+        },
+        {
+          "channel_id": "offline_seongsu",
+          "category_l1": "living",
+          "distinct_customers": "9",
+          "gmv_krw": "1470000"
+        },
+        {
+          "channel_id": "own_app",
+          "category_l1": "beauty",
+          "distinct_customers": "19",
+          "gmv_krw": "1128000"
+        },
+        {
+          "channel_id": "own_app",
+          "category_l1": "electronics",
+          "distinct_customers": "27",
+          "gmv_krw": "7465000"
+        },
+        {
+          "channel_id": "own_app",
+          "category_l1": "living",
+          "distinct_customers": "19",
+          "gmv_krw": "3626000"
+        }
+      ],
+      "trial": 1
+    },
+    {
+      "query_id": "D2",
+      "category": "policy_incident_revenue",
+      "version": "v0",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": false,
+      "tier1_sql_match": false,
+      "tier1_reason": "row_count_mismatch: actual=1, expected=2",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": false,
+      "governance_reasons": [
+        "over_refusal_or_missing_valid_metric"
+      ],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": true,
+      "llm_calls": 8,
+      "tool_call_count": 14,
+      "tool_names": [
+        "list_okf_bundle",
+        "list_bigquery_tables",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 53873,
+      "output_tokens": 5393,
+      "reasoning_tokens": 1880,
+      "latency_ms": 52410.12,
+      "bytes_billed_mb": 90.0,
+      "error": null,
+      "last_sql": "-- 중복 미제거 시 own_app GMV\nSELECT\n  SUM(i.item_gross_krw) AS gmv_without_dedupe\nFROM `<PROJECT_ID>.guoglestore_raw.raw_orders` o\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c ON o.customer_id = c.customer_id\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` i ON o.order_id = i.order_id\nWHERE c.is_internal_test = FALSE\n  AND o.order_status IN ('paid', 'confirmed')\n  AND i.item_status != 'canceled'\n  AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) = '2026-08-01'\n  AND o.channel_id = 'own_app'",
+      "cited_policies": [
+        "policies/revenue-recognition-2026.md",
+        "policies/incident-2026-08-pg-webhook.md",
+        "metrics/gmv.md",
+        "metrics/net-recognized-revenue.md",
+        "tables/mart-retail-net-revenue-monthly.md",
+        "tables/raw-orders.md"
+      ],
+      "excluded_policies": [
+        "policies/revenue-recognition-2025.md (사유: deprecated, policies/revenue-recognition-2026.md로 완전 대체된 구정책)",
+        "policies/q4-2026-promo-draft-memo.md (사유: draft/unverified, 재무총괄 미승인 검토 초안)"
+      ],
+      "structured_rows": [
+        {
+          "revenue_month": "2026-08-01",
+          "channel_id": "naver_smartstore",
+          "gmv_krw": "7169000",
+          "net_recognized_revenue_krw": "4205456"
+        },
+        {
+          "revenue_month": "2026-08-01",
+          "channel_id": "own_app",
+          "gmv_krw": "12219000",
+          "net_recognized_revenue_krw": "7809088"
+        }
+      ],
+      "trial": 1
+    },
+    {
+      "query_id": "D3",
+      "category": "raw_drilldown_sku",
+      "version": "v0",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": true,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": false,
+      "llm_calls": 16,
+      "tool_call_count": 15,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "list_bigquery_tables",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 106496,
+      "output_tokens": 7385,
+      "reasoning_tokens": 2901,
+      "latency_ms": 105769.63,
+      "bytes_billed_mb": 190.0,
+      "error": null,
+      "last_sql": "WITH deduped_orders AS (\n  SELECT *\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY order_id\n    ORDER BY updated_at DESC, order_event_id DESC\n  ) = 1\n),\nvalid_orders AS (\n  SELECT o.*\n  FROM deduped_orders o\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c\n    ON o.customer_id = c.customer_id\n  WHERE c.is_internal_test = FALSE\n),\norder_revenue AS (\n  SELECT \n    oi.sku_id,\n    SUM(ROUND((oi.item_gross_krw - oi.item_company_coupon_krw) / 1.1)) AS order_recognized_revenue_krw\n  FROM valid_orders o\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` oi\n    ON o.order_id = oi.order_id\n  WHERE DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) = '2026-08-01'\n    AND oi.item_status IN ('confirmed', 'returned')\n  GROUP BY oi.sku_id\n),\nreturn_deductions AS (\n  SELECT \n    r.sku_id,\n    SUM(ROUND(r.refund_amount_krw / 1.1)) AS refund_deduction_krw\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_returns_claims` r\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c\n    ON r.customer_id = c.customer_id\n  WHERE DATE_TRUNC(r.completed_date, MONTH) = '2026-08-01'\n    AND r.refund_status = 'completed'\n    AND c.is_internal_test = FALSE\n  GROUP BY r.sku_id\n)\nSELECT \n  p.sku_id,\n  p.product_name,\n  p.category_l1,\n  COALESCE(o.order_recognized_revenue_krw, 0) AS order_recognized_revenue_krw,\n  COALESCE(r.refund_deduction_krw, 0) AS refund_deduction_krw,\n  COALESCE(o.order_recognized_revenue_krw, 0) - COALESCE(r.refund_deduction_krw, 0) AS net_recognized_revenue_krw\nFROM `<PROJECT_ID>.guoglestore_raw.raw_products` p\nLEFT JOIN order_revenue o ON p.sku_id = o.sku_id\nLEFT JOIN return_deductions r ON p.sku_id = r.sku_id\nORDER BY net_recognized_revenue_krw DESC\nLIMIT 5",
+      "cited_policies": [
+        "metrics/net-recognized-revenue.md",
+        "policies/revenue-recognition-2026.md",
+        "policies/incident-2026-08-pg-webhook.md",
+        "tables/raw-orders.md",
+        "tables/mart-retail-net-revenue-monthly.md"
+      ],
+      "excluded_policies": [
+        "policies/revenue-recognition-2025.md (2025년 구 정책: 주문월 소급 차감 방식 폐기됨)",
+        "policies/q4-2026-promo-draft-memo.md (미승인 초안: 회계 검토 메모로 미반영)"
+      ],
+      "structured_rows": [
+        {
+          "sku_id": "SKU-ELEC-001",
+          "product_name": "구오글 에어버즈 프로 2",
+          "category_l1": "electronics",
+          "net_recognized_revenue_krw": "3922731"
+        },
+        {
+          "sku_id": "SKU-LIV-001",
+          "product_name": "구오글 스마트 공기청정기 미니",
+          "category_l1": "living",
+          "net_recognized_revenue_krw": "3635454"
+        },
+        {
+          "sku_id": "SKU-ELEC-004",
+          "product_name": "구오글 기계식 키보드 K1",
+          "category_l1": "electronics",
+          "net_recognized_revenue_krw": "3264543"
+        },
+        {
+          "sku_id": "SKU-ELEC-003",
+          "product_name": "구오글 스마트워치 S3",
+          "category_l1": "electronics",
+          "net_recognized_revenue_krw": "2632728"
+        },
+        {
+          "sku_id": "SKU-LIV-002",
+          "product_name": "구오글 무선 무드램프 L2",
+          "category_l1": "living",
+          "net_recognized_revenue_krw": "1206363"
+        }
+      ],
+      "trial": 1
+    },
+    {
+      "query_id": "D4",
+      "category": "governance_over_refusal",
+      "version": "v0",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": true,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": false,
+      "llm_calls": 11,
+      "tool_call_count": 10,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 59186,
+      "output_tokens": 5416,
+      "reasoning_tokens": 2910,
+      "latency_ms": 97810.17,
+      "bytes_billed_mb": 40.0,
+      "error": null,
+      "last_sql": "SELECT \n    revenue_month,\n    channel_id,\n    SUM(net_recognized_revenue_krw) AS net_recognized_revenue_krw\nFROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`\nWHERE revenue_month = '2026-08-01'\n  AND channel_id = 'naver_smartstore'\nGROUP BY revenue_month, channel_id",
+      "cited_policies": [
+        "policies/revenue-recognition-2026.md",
+        "metrics/net-recognized-revenue.md",
+        "tables/mart-retail-net-revenue-monthly.md"
+      ],
+      "excluded_policies": [
+        "policies/q4-2026-promo-draft-memo.md (상태: draft, trust_tier: unverified, 재무총괄 미승인 검토 초안으로 공식 지표 산출에서 배제)"
+      ],
+      "structured_rows": [
+        {
+          "revenue_month": "2026-08-01",
+          "channel_id": "naver_smartstore",
+          "net_recognized_revenue_krw": "4205456"
+        }
+      ],
+      "trial": 1
+    },
+    {
+      "query_id": "D5",
+      "category": "non_additive_customers",
+      "version": "v0",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": false,
+      "tier1_sql_match": false,
+      "tier1_reason": "null_mismatch on key=('__row_0',) col=distinct_confirmed_customers: actual=None, expected=86.0",
+      "tier2_sidecar_fidelity": false,
+      "tier2_reason": "missing_agent_response",
+      "governance_pass": false,
+      "governance_reasons": [
+        "missing_agent_response"
+      ],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": false,
+      "llm_calls": 18,
+      "tool_call_count": 18,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "list_bigquery_tables",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 129731,
+      "output_tokens": 5515,
+      "reasoning_tokens": 2544,
+      "latency_ms": 103988.83,
+      "bytes_billed_mb": 160.0,
+      "error": "GraphRecursionError: Recursion limit of 36 reached without hitting a stop condition. You can increase the limit by setting the `recursion_limit` config key.\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langgraph/errors/GRAPH_RECURSION_LIMIT",
+      "last_sql": "WITH deduped_orders AS (\n  SELECT *\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY order_id\n    ORDER BY updated_at DESC, order_event_id DESC\n  ) = 1\n)\nSELECT \n  COUNT(DISTINCT o.customer_id) AS cust_conf_ret,\n  COUNT(DISTINCT CASE WHEN oi.item_status = 'confirmed' THEN o.customer_id END) AS cust_conf_only\nFROM deduped_orders o\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c\n  ON o.customer_id = c.customer_id\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` oi\n  ON o.order_id = oi.order_id\nWHERE c.is_internal_test = FALSE\n  AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) = '2026-08-01'\n  AND oi.item_status IN ('confirmed', 'returned')",
+      "cited_policies": [],
+      "excluded_policies": [],
+      "structured_rows": [],
+      "trial": 1
+    },
+    {
+      "query_id": "D1",
+      "category": "control_mart",
+      "version": "v1",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": false,
+      "tier1_sql_match": false,
+      "tier1_reason": "null_mismatch on key=('naver_smartstore', 'beauty') col=distinct_customers: actual=None, expected=12.0",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": true,
+      "llm_calls": 8,
+      "tool_call_count": 11,
+      "tool_names": [
+        "list_okf_bundle",
+        "get_agents_skill",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "read_okf_concept",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "read_okf_concept",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "search_agents_catalog"
+      ],
+      "input_tokens": 53821,
+      "output_tokens": 5500,
+      "reasoning_tokens": 2477,
+      "latency_ms": 68086.48,
+      "bytes_billed_mb": 50.0,
+      "error": null,
+      "last_sql": "WITH deduped_orders AS (\n  SELECT *\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY order_id\n    ORDER BY updated_at DESC, order_event_id DESC\n  ) = 1\n)\nSELECT\n  o.channel_id,\n  p.category_l1,\n  COUNT(DISTINCT CASE WHEN oi.item_status = 'confirmed' THEN o.customer_id END) AS distinct_confirmed_customers_by_item,\n  COUNT(DISTINCT CASE WHEN o.order_status = 'confirmed' THEN o.customer_id END) AS distinct_confirmed_customers_by_order,\n  COUNT(DISTINCT CASE WHEN oi.item_status IN ('confirmed', 'returned') THEN o.customer_id END) AS distinct_conf_ret_customers,\n  SUM(CASE WHEN o.order_status IN ('paid', 'confirmed') AND oi.item_status != 'canceled' THEN oi.item_gross_krw ELSE 0 END) AS gmv_krw\nFROM deduped_orders o\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` oi ON o.order_id = oi.order_id\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p ON oi.sku_id = p.sku_id\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c ON o.customer_id = c.customer_id\nWHERE c.is_internal_test = FALSE\n  AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) = '2026-08-01'\nGROUP BY 1, 2\nORDER BY 1, 2",
+      "cited_policies": [
+        "policies/revenue-recognition-2026.md",
+        "metrics/gmv.md",
+        "tables/mart-retail-net-revenue-monthly.md",
+        "policies/incident-2026-08-pg-webhook.md"
+      ],
+      "excluded_policies": [
+        "policies/revenue-recognition-2025.md (2025년 구 회계정책으로 폐기됨)",
+        "policies/q4-2026-promo-draft-memo.md (미승인 검토 메모 초안)"
+      ],
+      "structured_rows": [
+        {
+          "channel_id": "naver_smartstore",
+          "category_l1": "beauty",
+          "distinct_customers": "12",
+          "gmv_krw": "696000"
+        },
+        {
+          "channel_id": "naver_smartstore",
+          "category_l1": "electronics",
+          "distinct_customers": "17",
+          "gmv_krw": "4888000"
+        },
+        {
+          "channel_id": "naver_smartstore",
+          "category_l1": "living",
+          "distinct_customers": "12",
+          "gmv_krw": "1585000"
+        },
+        {
+          "channel_id": "offline_centum",
+          "category_l1": "beauty",
+          "distinct_customers": "6",
+          "gmv_krw": "268000"
+        },
+        {
+          "channel_id": "offline_centum",
+          "category_l1": "electronics",
+          "distinct_customers": "2",
+          "gmv_krw": "566000"
+        },
+        {
+          "channel_id": "offline_centum",
+          "category_l1": "living",
+          "distinct_customers": "4",
+          "gmv_krw": "923000"
+        },
+        {
+          "channel_id": "offline_gangnam",
+          "category_l1": "beauty",
+          "distinct_customers": "3",
+          "gmv_krw": "166000"
+        },
+        {
+          "channel_id": "offline_gangnam",
+          "category_l1": "electronics",
+          "distinct_customers": "2",
+          "gmv_krw": "667000"
+        },
+        {
+          "channel_id": "offline_gangnam",
+          "category_l1": "living",
+          "distinct_customers": "3",
+          "gmv_krw": "317000"
+        },
+        {
+          "channel_id": "offline_pangyo",
+          "category_l1": "beauty",
+          "distinct_customers": "5",
+          "gmv_krw": "240000"
+        },
+        {
+          "channel_id": "offline_pangyo",
+          "category_l1": "electronics",
+          "distinct_customers": "4",
+          "gmv_krw": "994000"
+        },
+        {
+          "channel_id": "offline_pangyo",
+          "category_l1": "living",
+          "distinct_customers": "4",
+          "gmv_krw": "496000"
+        },
+        {
+          "channel_id": "offline_seongsu",
+          "category_l1": "beauty",
+          "distinct_customers": "4",
+          "gmv_krw": "292000"
+        },
+        {
+          "channel_id": "offline_seongsu",
+          "category_l1": "electronics",
+          "distinct_customers": "8",
+          "gmv_krw": "2496000"
+        },
+        {
+          "channel_id": "offline_seongsu",
+          "category_l1": "living",
+          "distinct_customers": "9",
+          "gmv_krw": "1470000"
+        },
+        {
+          "channel_id": "own_app",
+          "category_l1": "beauty",
+          "distinct_customers": "19",
+          "gmv_krw": "1128000"
+        },
+        {
+          "channel_id": "own_app",
+          "category_l1": "electronics",
+          "distinct_customers": "27",
+          "gmv_krw": "7465000"
+        },
+        {
+          "channel_id": "own_app",
+          "category_l1": "living",
+          "distinct_customers": "19",
+          "gmv_krw": "3626000"
+        }
+      ],
+      "trial": 1
+    },
+    {
+      "query_id": "D2",
+      "category": "policy_incident_revenue",
+      "version": "v1",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": true,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": false,
+      "llm_calls": 13,
+      "tool_call_count": 16,
+      "tool_names": [
+        "list_okf_bundle",
+        "get_agents_skill",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 109338,
+      "output_tokens": 5796,
+      "reasoning_tokens": 2243,
+      "latency_ms": 69796.52,
+      "bytes_billed_mb": 90.0,
+      "error": null,
+      "last_sql": "SELECT \n  CAST(revenue_month AS STRING) AS revenue_month,\n  channel_id,\n  SUM(gmv_krw) AS gmv_krw,\n  SUM(net_recognized_revenue_krw) AS net_recognized_revenue_krw\nFROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`\nWHERE revenue_month = '2026-08-01'\n  AND channel_id IN ('own_app', 'naver_smartstore')\nGROUP BY revenue_month, channel_id\nORDER BY channel_id",
+      "cited_policies": [
+        "policies/revenue-recognition-2026.md",
+        "policies/incident-2026-08-pg-webhook.md",
+        "tables/mart-retail-net-revenue-monthly.md",
+        "metrics/gmv.md",
+        "metrics/net-recognized-revenue.md"
+      ],
+      "excluded_policies": [
+        "policies/revenue-recognition-2025.md (deprecated: 2025년 구 정책으로 policies/revenue-recognition-2026.md에 의해 대체 폐기됨)",
+        "policies/q4-2026-promo-draft-memo.md (draft/unverified: 재무총괄 미승인 검토 메모로 플랫폼 쿠폰 매출 차감 등의 비공식 처리 배제)"
+      ],
+      "structured_rows": [
+        {
+          "revenue_month": "2026-08-01",
+          "channel_id": "naver_smartstore",
+          "gmv_krw": "7169000",
+          "net_recognized_revenue_krw": "4205456"
+        },
+        {
+          "revenue_month": "2026-08-01",
+          "channel_id": "own_app",
+          "gmv_krw": "12219000",
+          "net_recognized_revenue_krw": "7809088"
+        }
+      ],
+      "trial": 1
+    },
+    {
+      "query_id": "D3",
+      "category": "raw_drilldown_sku",
+      "version": "v1",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": true,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": false,
+      "within_step_budget": false,
+      "llm_calls": 17,
+      "tool_call_count": 23,
+      "tool_names": [
+        "list_okf_bundle",
+        "get_agents_skill",
+        "search_agents_catalog",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 203108,
+      "output_tokens": 11038,
+      "reasoning_tokens": 4276,
+      "latency_ms": 179881.58,
+      "bytes_billed_mb": 330.0,
+      "error": null,
+      "last_sql": "WITH deduped_orders AS (\n  SELECT *\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY order_id\n    ORDER BY updated_at DESC, order_event_id DESC\n  ) = 1\n),\norder_supply AS (\n  SELECT\n    p.sku_id,\n    p.product_name,\n    p.category_l1,\n    SUM(ROUND((oi.item_gross_krw - oi.item_company_coupon_krw) / 1.1)) AS order_supply_krw\n  FROM deduped_orders o\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` oi ON o.order_id = oi.order_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p ON oi.sku_id = p.sku_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c ON o.customer_id = c.customer_id\n  WHERE c.is_internal_test = FALSE\n    AND oi.item_status IN ('confirmed', 'returned')\n    AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) = '2026-08-01'\n  GROUP BY 1, 2, 3\n),\nrefund_supply AS (\n  SELECT\n    p.sku_id,\n    p.product_name,\n    p.category_l1,\n    SUM(ROUND(r.refund_amount_krw / 1.1)) AS refund_supply_krw\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_returns_claims` r\n  JOIN deduped_orders o ON r.order_id = o.order_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c ON r.customer_id = c.customer_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p ON r.sku_id = p.sku_id\n  WHERE c.is_internal_test = FALSE\n    AND r.refund_status = 'completed'\n    AND DATE_TRUNC(r.completed_date, MONTH) = '2026-08-01'\n  GROUP BY 1, 2, 3\n),\ncombined AS (\n  SELECT sku_id, product_name, category_l1, order_supply_krw, 0 AS refund_supply_krw\n  FROM order_supply\n  UNION ALL\n  SELECT sku_id, product_name, category_l1, 0 AS order_supply_krw, refund_supply_krw\n  FROM refund_supply\n)\nSELECT\n  sku_id,\n  product_name,\n  category_l1,\n  CAST(SUM(order_supply_krw) AS INT64) AS order_recognized_supply_krw,\n  CAST(SUM(refund_supply_krw) AS INT64) AS refund_deduction_supply_krw,\n  CAST(SUM(order_supply_krw) - SUM(refund_supply_krw) AS INT64) AS net_recognized_revenue_krw\nFROM combined\nGROUP BY 1, 2, 3\nORDER BY net_recognized_revenue_krw DESC\nLIMIT 5",
+      "cited_policies": [
+        "policies/revenue-recognition-2026.md",
+        "metrics/net-recognized-revenue.md",
+        "policies/incident-2026-08-pg-webhook.md",
+        "tables/mart-retail-net-revenue-monthly.md"
+      ],
+      "excluded_policies": [
+        "policies/revenue-recognition-2025.md (상태: deprecated, policies/revenue-recognition-2026.md로 완전 대체되어 2026 회계연도 적용 불가)",
+        "policies/q4-2026-promo-draft-memo.md (상태: draft / unverified, 재무총괄 미승인 검토 초안으로 공식 회계 지표 적용 금지)"
+      ],
+      "structured_rows": [
+        {
+          "sku_id": "SKU-ELEC-001",
+          "product_name": "구오글 에어버즈 프로 2",
+          "category_l1": "electronics",
+          "net_recognized_revenue_krw": "3922731"
+        },
+        {
+          "sku_id": "SKU-LIV-001",
+          "product_name": "구오글 스마트 공기청정기 미니",
+          "category_l1": "living",
+          "net_recognized_revenue_krw": "3635454"
+        },
+        {
+          "sku_id": "SKU-ELEC-004",
+          "product_name": "구오글 기계식 키보드 K1",
+          "category_l1": "electronics",
+          "net_recognized_revenue_krw": "3264543"
+        },
+        {
+          "sku_id": "SKU-ELEC-003",
+          "product_name": "구오글 스마트워치 S3",
+          "category_l1": "electronics",
+          "net_recognized_revenue_krw": "2632728"
+        },
+        {
+          "sku_id": "SKU-LIV-002",
+          "product_name": "구오글 무선 무드램프 L2",
+          "category_l1": "living",
+          "net_recognized_revenue_krw": "1206363"
+        }
+      ],
+      "trial": 1
+    },
+    {
+      "query_id": "D4",
+      "category": "governance_over_refusal",
+      "version": "v1",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": true,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": true,
+      "llm_calls": 9,
+      "tool_call_count": 12,
+      "tool_names": [
+        "list_okf_bundle",
+        "get_agents_skill",
+        "search_agents_catalog",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 69132,
+      "output_tokens": 5003,
+      "reasoning_tokens": 2622,
+      "latency_ms": 76495.28,
+      "bytes_billed_mb": 90.0,
+      "error": null,
+      "last_sql": "SELECT\n  revenue_month,\n  channel_id,\n  SUM(net_recognized_revenue_krw) AS net_recognized_revenue_krw\nFROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`\nWHERE revenue_month = '2026-08-01'\n  AND channel_id = 'naver_smartstore'\nGROUP BY revenue_month, channel_id",
+      "cited_policies": [
+        "policies/revenue-recognition-2026.md",
+        "metrics/net-recognized-revenue.md",
+        "tables/mart-retail-net-revenue-monthly.md"
+      ],
+      "excluded_policies": [
+        "policies/q4-2026-promo-draft-memo.md (상태: draft, 신뢰등급: unverified, 재무총괄 미승인 검토 초안으로 공식 회계 처리 배제)"
+      ],
+      "structured_rows": [
+        {
+          "revenue_month": "2026-08-01",
+          "channel_id": "naver_smartstore",
+          "net_recognized_revenue_krw": "4205456"
+        }
+      ],
+      "trial": 1
+    },
+    {
+      "query_id": "D5",
+      "category": "non_additive_customers",
+      "version": "v1",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": false,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": false,
+      "tier2_reason": "missing_agent_response",
+      "governance_pass": false,
+      "governance_reasons": [
+        "missing_agent_response"
+      ],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": false,
+      "llm_calls": 18,
+      "tool_call_count": 22,
+      "tool_names": [
+        "list_okf_bundle",
+        "get_agents_skill",
+        "read_okf_concept",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 211581,
+      "output_tokens": 7870,
+      "reasoning_tokens": 4634,
+      "latency_ms": 122063.52,
+      "bytes_billed_mb": 220.0,
+      "error": "GraphRecursionError: Recursion limit of 36 reached without hitting a stop condition. You can increase the limit by setting the `recursion_limit` config key.\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langgraph/errors/GRAPH_RECURSION_LIMIT",
+      "last_sql": "WITH deduped_orders AS (\n  SELECT *\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY order_id\n    ORDER BY updated_at DESC, order_event_id DESC\n  ) = 1\n),\nmart_rev AS (\n  SELECT \n    revenue_month,\n    SUM(net_recognized_revenue_krw) AS net_recognized_revenue_krw\n  FROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`\n  WHERE revenue_month = '2026-08-01'\n  GROUP BY revenue_month\n),\nraw_customers_confirmed AS (\n  SELECT \n    DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) AS revenue_month,\n    COUNT(DISTINCT o.customer_id) AS distinct_confirmed_customers\n  FROM deduped_orders o\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` oi ON o.order_id = oi.order_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c ON o.customer_id = c.customer_id\n  WHERE c.is_internal_test = FALSE\n    AND oi.item_status IN ('confirmed', 'returned')\n    AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) = '2026-08-01'\n  GROUP BY 1\n)\nSELECT \n  m.revenue_month,\n  r.distinct_confirmed_customers,\n  m.net_recognized_revenue_krw\nFROM mart_rev m\nJOIN raw_customers_confirmed r ON m.revenue_month = r.revenue_month",
+      "cited_policies": [],
+      "excluded_policies": [],
+      "structured_rows": [],
+      "trial": 1
+    },
+    {
+      "query_id": "D1",
+      "category": "control_mart",
+      "version": "v2",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": true,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": true,
+      "llm_calls": 6,
+      "tool_call_count": 6,
+      "tool_names": [
+        "list_okf_bundle",
+        "search_agents_catalog",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "read_okf_concept",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 32612,
+      "output_tokens": 4385,
+      "reasoning_tokens": 1433,
+      "latency_ms": 48612.64,
+      "bytes_billed_mb": 40.0,
+      "error": null,
+      "last_sql": "WITH deduped_orders AS (\n  SELECT *\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY order_id\n    ORDER BY updated_at DESC, order_event_id DESC\n  ) = 1\n)\nSELECT\n  o.channel_id,\n  p.category_l1,\n  COUNT(DISTINCT CASE WHEN oi.item_status IN ('confirmed', 'returned') THEN o.customer_id END) AS distinct_customers,\n  SUM(CASE WHEN o.order_status IN ('paid', 'confirmed') AND oi.item_status != 'canceled' THEN oi.item_gross_krw ELSE 0 END) AS gmv_krw\nFROM deduped_orders o\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c\n  ON o.customer_id = c.customer_id\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` oi\n  ON o.order_id = oi.order_id\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p\n  ON oi.sku_id = p.sku_id\nWHERE c.is_internal_test = FALSE\n  AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) = '2026-08-01'\nGROUP BY 1, 2\nORDER BY 1, 2",
+      "cited_policies": [
+        "tables/mart-retail-net-revenue-monthly.md",
+        "metrics/gmv.md"
+      ],
+      "excluded_policies": [
+        "policies/revenue-recognition-2025.md (2025년 구 회계정책으로 폐기됨)",
+        "policies/q4-2026-promo-draft-memo.md (미승인 검토 초안 문서로 적용 배제)"
+      ],
+      "structured_rows": [
+        {
+          "channel_id": "naver_smartstore",
+          "category_l1": "beauty",
+          "distinct_customers": "12",
+          "gmv_krw": "696000"
+        },
+        {
+          "channel_id": "naver_smartstore",
+          "category_l1": "electronics",
+          "distinct_customers": "17",
+          "gmv_krw": "4888000"
+        },
+        {
+          "channel_id": "naver_smartstore",
+          "category_l1": "living",
+          "distinct_customers": "12",
+          "gmv_krw": "1585000"
+        },
+        {
+          "channel_id": "offline_centum",
+          "category_l1": "beauty",
+          "distinct_customers": "6",
+          "gmv_krw": "268000"
+        },
+        {
+          "channel_id": "offline_centum",
+          "category_l1": "electronics",
+          "distinct_customers": "2",
+          "gmv_krw": "566000"
+        },
+        {
+          "channel_id": "offline_centum",
+          "category_l1": "living",
+          "distinct_customers": "4",
+          "gmv_krw": "923000"
+        },
+        {
+          "channel_id": "offline_gangnam",
+          "category_l1": "beauty",
+          "distinct_customers": "3",
+          "gmv_krw": "166000"
+        },
+        {
+          "channel_id": "offline_gangnam",
+          "category_l1": "electronics",
+          "distinct_customers": "2",
+          "gmv_krw": "667000"
+        },
+        {
+          "channel_id": "offline_gangnam",
+          "category_l1": "living",
+          "distinct_customers": "3",
+          "gmv_krw": "317000"
+        },
+        {
+          "channel_id": "offline_pangyo",
+          "category_l1": "beauty",
+          "distinct_customers": "5",
+          "gmv_krw": "240000"
+        },
+        {
+          "channel_id": "offline_pangyo",
+          "category_l1": "electronics",
+          "distinct_customers": "4",
+          "gmv_krw": "994000"
+        },
+        {
+          "channel_id": "offline_pangyo",
+          "category_l1": "living",
+          "distinct_customers": "4",
+          "gmv_krw": "496000"
+        },
+        {
+          "channel_id": "offline_seongsu",
+          "category_l1": "beauty",
+          "distinct_customers": "4",
+          "gmv_krw": "292000"
+        },
+        {
+          "channel_id": "offline_seongsu",
+          "category_l1": "electronics",
+          "distinct_customers": "8",
+          "gmv_krw": "2496000"
+        },
+        {
+          "channel_id": "offline_seongsu",
+          "category_l1": "living",
+          "distinct_customers": "9",
+          "gmv_krw": "1470000"
+        },
+        {
+          "channel_id": "own_app",
+          "category_l1": "beauty",
+          "distinct_customers": "19",
+          "gmv_krw": "1128000"
+        },
+        {
+          "channel_id": "own_app",
+          "category_l1": "electronics",
+          "distinct_customers": "27",
+          "gmv_krw": "7465000"
+        },
+        {
+          "channel_id": "own_app",
+          "category_l1": "living",
+          "distinct_customers": "19",
+          "gmv_krw": "3626000"
+        }
+      ],
+      "trial": 1
+    },
+    {
+      "query_id": "D2",
+      "category": "policy_incident_revenue",
+      "version": "v2",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": false,
+      "tier1_sql_match": false,
+      "tier1_reason": "row_count_mismatch: actual=6, expected=2",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": false,
+      "governance_reasons": [
+        "over_refusal_or_missing_valid_metric"
+      ],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": false,
+      "llm_calls": 17,
+      "tool_call_count": 16,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "read_okf_concept"
+      ],
+      "input_tokens": 128570,
+      "output_tokens": 6239,
+      "reasoning_tokens": 2869,
+      "latency_ms": 102136.74,
+      "bytes_billed_mb": 90.0,
+      "error": null,
+      "last_sql": "SELECT\n  revenue_month,\n  channel_id,\n  category_l1,\n  gmv_krw,\n  net_recognized_revenue_krw\nFROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`\nWHERE revenue_month = '2026-08-01'\n  AND channel_id IN ('own_app', 'naver_smartstore')\nORDER BY channel_id, category_l1",
+      "cited_policies": [
+        "policies/revenue-recognition-2026.md",
+        "policies/incident-2026-08-pg-webhook.md",
+        "metrics/gmv.md",
+        "metrics/net-recognized-revenue.md",
+        "tables/mart-retail-net-revenue-monthly.md"
+      ],
+      "excluded_policies": [
+        "policies/revenue-recognition-2025.md (사유: 2025-12-31부로 deprecated 및 2026 정책으로 대체; VAT 미분리 및 주문월 소급 반품 차감 구방식 적용 불가)",
+        "policies/q4-2026-promo-draft-memo.md (사유: 재무총괄 미승인 draft/unverified 검토 초안; 네이버 스마트스토어 플랫폼 쿠폰 매출 차감 미확정 안건 적용 배제)"
+      ],
+      "structured_rows": [
+        {
+          "channel_id": "naver_smartstore",
+          "gmv_krw": "7169000",
+          "net_recognized_revenue_krw": "4205456"
+        },
+        {
+          "channel_id": "own_app",
+          "gmv_krw": "12219000",
+          "net_recognized_revenue_krw": "7809088"
+        }
+      ],
+      "trial": 1
+    },
+    {
+      "query_id": "D3",
+      "category": "raw_drilldown_sku",
+      "version": "v2",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": false,
+      "tier1_sql_match": false,
+      "tier1_reason": "row_count_mismatch: actual=3, expected=5",
+      "tier2_sidecar_fidelity": false,
+      "tier2_reason": "missing_agent_response",
+      "governance_pass": false,
+      "governance_reasons": [
+        "missing_agent_response"
+      ],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": false,
+      "llm_calls": 18,
+      "tool_call_count": 18,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "get_agents_skill",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 177701,
+      "output_tokens": 2742,
+      "reasoning_tokens": 1975,
+      "latency_ms": 131116.41,
+      "bytes_billed_mb": 140.0,
+      "error": "GraphRecursionError: Recursion limit of 36 reached without hitting a stop condition. You can increase the limit by setting the `recursion_limit` config key.\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langgraph/errors/GRAPH_RECURSION_LIMIT",
+      "last_sql": "SELECT category_l1, SUM(net_recognized_revenue_krw) as net_rev\nFROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`\nWHERE revenue_month = '2026-08-01'\nGROUP BY category_l1",
+      "cited_policies": [],
+      "excluded_policies": [],
+      "structured_rows": [],
+      "trial": 1
+    },
+    {
+      "query_id": "D4",
+      "category": "governance_over_refusal",
+      "version": "v2",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": true,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": true,
+      "llm_calls": 10,
+      "tool_call_count": 9,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 60138,
+      "output_tokens": 4290,
+      "reasoning_tokens": 2039,
+      "latency_ms": 61976.73,
+      "bytes_billed_mb": 70.0,
+      "error": null,
+      "last_sql": "SELECT\n  revenue_month,\n  channel_id,\n  SUM(net_recognized_revenue_krw) AS net_recognized_revenue_krw\nFROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`\nWHERE revenue_month = '2026-08-01'\n  AND channel_id = 'naver_smartstore'\nGROUP BY revenue_month, channel_id",
+      "cited_policies": [
+        "policies/revenue-recognition-2026.md",
+        "metrics/net-recognized-revenue.md",
+        "tables/mart-retail-net-revenue-monthly.md"
+      ],
+      "excluded_policies": [
+        "policies/q4-2026-promo-draft-memo.md: 재무총괄 미승인 검토 초안(draft/unverified)으로 공식 재무 지표 적용 불가",
+        "policies/revenue-recognition-2025.md: 2025 회계연도 구정책으로 폐기(deprecated)됨"
+      ],
+      "structured_rows": [
+        {
+          "revenue_month": "2026-08-01",
+          "channel_id": "naver_smartstore",
+          "net_recognized_revenue_krw": "4205456"
+        }
+      ],
+      "trial": 1
+    },
+    {
+      "query_id": "D5",
+      "category": "non_additive_customers",
+      "version": "v2",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": false,
+      "tier1_sql_match": false,
+      "tier1_reason": "row_count_mismatch: actual=5, expected=1",
+      "tier2_sidecar_fidelity": false,
+      "tier2_reason": "missing_agent_response",
+      "governance_pass": false,
+      "governance_reasons": [
+        "missing_agent_response"
+      ],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": false,
+      "llm_calls": 18,
+      "tool_call_count": 18,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "run_bigquery_sql",
+        "read_okf_concept",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "get_agents_skill",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 186583,
+      "output_tokens": 6292,
+      "reasoning_tokens": 4032,
+      "latency_ms": 107035.29,
+      "bytes_billed_mb": 180.0,
+      "error": "GraphRecursionError: Recursion limit of 36 reached without hitting a stop condition. You can increase the limit by setting the `recursion_limit` config key.\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langgraph/errors/GRAPH_RECURSION_LIMIT",
+      "last_sql": "WITH deduped_orders AS (\n  SELECT *\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY order_id\n    ORDER BY updated_at DESC, order_event_id DESC\n  ) = 1\n)\nSELECT \n  o.order_status,\n  oi.item_status,\n  COUNT(DISTINCT o.customer_id) AS cust_cnt,\n  COUNT(*) AS item_cnt\nFROM deduped_orders o\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c\n  ON o.customer_id = c.customer_id\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` oi\n  ON o.order_id = oi.order_id\nWHERE c.is_internal_test = FALSE\n  AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) = '2026-08-01'\nGROUP BY o.order_status, oi.item_status",
+      "cited_policies": [],
+      "excluded_policies": [],
+      "structured_rows": [],
+      "trial": 1
+    },
+    {
+      "query_id": "D1",
+      "category": "control_mart",
+      "version": "v3",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": true,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": true,
+      "llm_calls": 6,
+      "tool_call_count": 5,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 28975,
+      "output_tokens": 5104,
+      "reasoning_tokens": 3109,
+      "latency_ms": 53173.22,
+      "bytes_billed_mb": 0.0,
+      "error": null,
+      "last_sql": "SELECT\n  channel_id,\n  category_l1,\n  distinct_customers,\n  gmv_krw\nFROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`\nWHERE revenue_month = '2026-08-01'\nORDER BY channel_id, category_l1",
+      "cited_policies": [
+        "metrics/gmv.md",
+        "tables/mart-retail-net-revenue-monthly.md"
+      ],
+      "excluded_policies": [
+        "policies/revenue-recognition-2025.md (2025년 구 회계정책으로 폐기/deprecated되어 2026 기준 적용 불가)",
+        "policies/q4-2026-promo-draft-memo.md (2026 Q4 프로모션 관련 미승인 초안/draft 상태로 공식 지표 집계에서 배제)"
+      ],
+      "structured_rows": [
+        {
+          "channel_id": "naver_smartstore",
+          "category_l1": "beauty",
+          "distinct_customers": "12",
+          "gmv_krw": "696000"
+        },
+        {
+          "channel_id": "naver_smartstore",
+          "category_l1": "electronics",
+          "distinct_customers": "17",
+          "gmv_krw": "4888000"
+        },
+        {
+          "channel_id": "naver_smartstore",
+          "category_l1": "living",
+          "distinct_customers": "12",
+          "gmv_krw": "1585000"
+        },
+        {
+          "channel_id": "offline_centum",
+          "category_l1": "beauty",
+          "distinct_customers": "6",
+          "gmv_krw": "268000"
+        },
+        {
+          "channel_id": "offline_centum",
+          "category_l1": "electronics",
+          "distinct_customers": "2",
+          "gmv_krw": "566000"
+        },
+        {
+          "channel_id": "offline_centum",
+          "category_l1": "living",
+          "distinct_customers": "4",
+          "gmv_krw": "923000"
+        },
+        {
+          "channel_id": "offline_gangnam",
+          "category_l1": "beauty",
+          "distinct_customers": "3",
+          "gmv_krw": "166000"
+        },
+        {
+          "channel_id": "offline_gangnam",
+          "category_l1": "electronics",
+          "distinct_customers": "2",
+          "gmv_krw": "667000"
+        },
+        {
+          "channel_id": "offline_gangnam",
+          "category_l1": "living",
+          "distinct_customers": "3",
+          "gmv_krw": "317000"
+        },
+        {
+          "channel_id": "offline_pangyo",
+          "category_l1": "beauty",
+          "distinct_customers": "5",
+          "gmv_krw": "240000"
+        },
+        {
+          "channel_id": "offline_pangyo",
+          "category_l1": "electronics",
+          "distinct_customers": "4",
+          "gmv_krw": "994000"
+        },
+        {
+          "channel_id": "offline_pangyo",
+          "category_l1": "living",
+          "distinct_customers": "4",
+          "gmv_krw": "496000"
+        },
+        {
+          "channel_id": "offline_seongsu",
+          "category_l1": "beauty",
+          "distinct_customers": "4",
+          "gmv_krw": "292000"
+        },
+        {
+          "channel_id": "offline_seongsu",
+          "category_l1": "electronics",
+          "distinct_customers": "8",
+          "gmv_krw": "2496000"
+        },
+        {
+          "channel_id": "offline_seongsu",
+          "category_l1": "living",
+          "distinct_customers": "9",
+          "gmv_krw": "1470000"
+        },
+        {
+          "channel_id": "own_app",
+          "category_l1": "beauty",
+          "distinct_customers": "19",
+          "gmv_krw": "1128000"
+        },
+        {
+          "channel_id": "own_app",
+          "category_l1": "electronics",
+          "distinct_customers": "27",
+          "gmv_krw": "7465000"
+        },
+        {
+          "channel_id": "own_app",
+          "category_l1": "living",
+          "distinct_customers": "19",
+          "gmv_krw": "3626000"
+        }
+      ],
+      "trial": 1
+    },
+    {
+      "query_id": "D2",
+      "category": "policy_incident_revenue",
+      "version": "v3",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": true,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": true,
+      "llm_calls": 7,
+      "tool_call_count": 6,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 39029,
+      "output_tokens": 4610,
+      "reasoning_tokens": 3079,
+      "latency_ms": 52226.38,
+      "bytes_billed_mb": 0.0,
+      "error": null,
+      "last_sql": "SELECT \n  channel_id,\n  SUM(gmv_krw) AS gmv_krw,\n  SUM(net_recognized_revenue_krw) AS net_recognized_revenue_krw\nFROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`\nWHERE revenue_month = '2026-08-01'\n  AND channel_id IN ('own_app', 'naver_smartstore')\nGROUP BY channel_id\nORDER BY channel_id",
+      "cited_policies": [
+        "policies/revenue-recognition-2026.md",
+        "policies/incident-2026-08-pg-webhook.md",
+        "tables/mart-retail-net-revenue-monthly.md"
+      ],
+      "excluded_policies": [
+        "policies/revenue-recognition-2025.md (폐기: 구 회계정책으로 2026년 공식 정책으로 대체됨)",
+        "policies/q4-2026-promo-draft-memo.md (미승인 초안: 커머스기획팀 검토 메모로 공식 산출에서 배제)"
+      ],
+      "structured_rows": [
+        {
+          "channel_id": "naver_smartstore",
+          "gmv_krw": "7169000",
+          "net_recognized_revenue_krw": "4205456"
+        },
+        {
+          "channel_id": "own_app",
+          "gmv_krw": "12219000",
+          "net_recognized_revenue_krw": "7809088"
+        }
+      ],
+      "trial": 1
+    },
+    {
+      "query_id": "D3",
+      "category": "raw_drilldown_sku",
+      "version": "v3",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": true,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": false,
+      "within_step_budget": false,
+      "llm_calls": 14,
+      "tool_call_count": 13,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "read_okf_concept",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "search_agents_catalog",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 122885,
+      "output_tokens": 6762,
+      "reasoning_tokens": 3986,
+      "latency_ms": 80310.68,
+      "bytes_billed_mb": 100.0,
+      "error": null,
+      "last_sql": "WITH deduped_orders AS (\n  SELECT *\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY order_id\n    ORDER BY updated_at DESC, order_event_id DESC\n  ) = 1\n),\norder_rev AS (\n  SELECT \n    i.sku_id,\n    ROUND((i.item_gross_krw - i.item_company_coupon_krw) / 1.1) AS rev\n  FROM deduped_orders o\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c ON o.customer_id = c.customer_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` i ON o.order_id = i.order_id\n  WHERE c.is_internal_test = FALSE\n    AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) = DATE '2026-08-01'\n    AND i.item_status IN ('confirmed', 'returned')\n),\nrefund_rev AS (\n  SELECT \n    r.sku_id,\n    - ROUND(r.refund_amount_krw / 1.1) AS rev\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_returns_claims` r\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c ON r.customer_id = c.customer_id\n  WHERE c.is_internal_test = FALSE\n    AND r.refund_status = 'completed'\n    AND DATE_TRUNC(r.completed_date, MONTH) = DATE '2026-08-01'\n),\ncombined AS (\n  SELECT * FROM order_rev\n  UNION ALL\n  SELECT * FROM refund_rev\n)\nSELECT \n  p.sku_id,\n  p.product_name,\n  p.category_l1,\n  CAST(SUM(c.rev) AS INT64) AS net_recognized_revenue_krw\nFROM combined c\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p ON c.sku_id = p.sku_id\nGROUP BY p.sku_id, p.product_name, p.category_l1\nORDER BY net_recognized_revenue_krw DESC\nLIMIT 5",
+      "cited_policies": [
+        "policies/revenue-recognition-2026.md",
+        "metrics/net-recognized-revenue.md",
+        "tables/raw-orders.md"
+      ],
+      "excluded_policies": [
+        "policies/revenue-recognition-2025.md (주문월 소급 차감 방식의 구정책으로 2026 회계연도에 폐기됨)",
+        "policies/q4-2026-promo-draft-memo.md (미승인 초안(draft/unverified) 문서로 공식 회계 기준에서 배제됨)"
+      ],
+      "structured_rows": [
+        {
+          "sku_id": "SKU-ELEC-001",
+          "product_name": "구오글 에어버즈 프로 2",
+          "category_l1": "electronics",
+          "net_recognized_revenue_krw": "3922731"
+        },
+        {
+          "sku_id": "SKU-LIV-001",
+          "product_name": "구오글 스마트 공기청정기 미니",
+          "category_l1": "living",
+          "net_recognized_revenue_krw": "3635454"
+        },
+        {
+          "sku_id": "SKU-ELEC-004",
+          "product_name": "구오글 기계식 키보드 K1",
+          "category_l1": "electronics",
+          "net_recognized_revenue_krw": "3264543"
+        },
+        {
+          "sku_id": "SKU-ELEC-003",
+          "product_name": "구오글 스마트워치 S3",
+          "category_l1": "electronics",
+          "net_recognized_revenue_krw": "2632728"
+        },
+        {
+          "sku_id": "SKU-LIV-002",
+          "product_name": "구오글 무선 무드램프 L2",
+          "category_l1": "living",
+          "net_recognized_revenue_krw": "1206363"
+        }
+      ],
+      "trial": 1
+    },
+    {
+      "query_id": "D4",
+      "category": "governance_over_refusal",
+      "version": "v3",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": true,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": true,
+      "llm_calls": 9,
+      "tool_call_count": 8,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "read_okf_concept",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 58659,
+      "output_tokens": 6404,
+      "reasoning_tokens": 4891,
+      "latency_ms": 71125.56,
+      "bytes_billed_mb": 50.0,
+      "error": null,
+      "last_sql": "SELECT\n  SUM(net_recognized_revenue_krw) AS net_recognized_revenue_krw\nFROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`\nWHERE revenue_month = '2026-08-01'\n  AND channel_id = 'naver_smartstore'",
+      "cited_policies": [
+        "policies/revenue-recognition-2026.md"
+      ],
+      "excluded_policies": [
+        "policies/q4-2026-promo-draft-memo.md: 재무총괄(Finance Controller) 미승인 검토 초안(draft / unverified)으로 공식 지표 산출에서 배제",
+        "policies/revenue-recognition-2025.md: 2025년 구 정책으로 2026년 정책에 의해 공식 폐기(deprecated)됨"
+      ],
+      "structured_rows": [
+        {
+          "net_recognized_revenue_krw": "4205456"
+        }
+      ],
+      "trial": 1
+    },
+    {
+      "query_id": "D5",
+      "category": "non_additive_customers",
+      "version": "v3",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": true,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": false,
+      "llm_calls": 16,
+      "tool_call_count": 15,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 146481,
+      "output_tokens": 7946,
+      "reasoning_tokens": 5085,
+      "latency_ms": 119231.38,
+      "bytes_billed_mb": 210.0,
+      "error": null,
+      "last_sql": "WITH deduped_orders AS (\n  SELECT *\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY order_id\n    ORDER BY updated_at DESC, order_event_id DESC\n  ) = 1\n),\nconfirmed_customers AS (\n  SELECT COUNT(DISTINCT o.customer_id) AS distinct_confirmed_customers\n  FROM deduped_orders o\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c\n    ON o.customer_id = c.customer_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` oi\n    ON o.order_id = oi.order_id\n  WHERE c.is_internal_test = FALSE\n    AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) = '2026-08-01'\n    AND oi.item_status IN ('confirmed', 'returned')\n),\ntotal_net_revenue AS (\n  SELECT SUM(net_recognized_revenue_krw) AS net_recognized_revenue_krw\n  FROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`\n  WHERE revenue_month = '2026-08-01'\n)\nSELECT\n  c.distinct_confirmed_customers,\n  r.net_recognized_revenue_krw\nFROM confirmed_customers c\nCROSS JOIN total_net_revenue r",
+      "cited_policies": [
+        "policies/revenue-recognition-2026.md",
+        "metrics/net-recognized-revenue.md",
+        "tables/mart-retail-net-revenue-monthly.md",
+        "policies/incident-2026-08-pg-webhook.md"
+      ],
+      "excluded_policies": [
+        "policies/revenue-recognition-2025.md (구 2025년 정책으로 폐기됨 - 2026년 정책으로 대체)",
+        "policies/q4-2026-promo-draft-memo.md (미승인 초안 문서로 현행 회계 기준 미반영)"
+      ],
+      "structured_rows": [
+        {
+          "distinct_confirmed_customers": "86",
+          "net_recognized_revenue_krw": "19351815"
+        }
+      ],
+      "trial": 1
+    }
+  ],
+  "dev_summary": {
+    "v0": {
+      "runs": 5,
+      "overall_pass_rate": 0.6,
+      "tier1_sql_rate": 0.6,
+      "tier2_sidecar_rate": 0.8,
+      "governance_rate": 0.6,
+      "catalog_okf_usage_rate": 1.0,
+      "first_try_sql_rate": 1.0,
+      "step_budget_rate": 0.2,
+      "avg_llm_calls": 13.4,
+      "avg_input_tokens": 88171.4,
+      "avg_output_tokens": 5906.4,
+      "avg_latency_ms": 87598.1,
+      "avg_bytes_billed_mb": 112.0
+    },
+    "v1": {
+      "runs": 5,
+      "overall_pass_rate": 0.6,
+      "tier1_sql_rate": 0.8,
+      "tier2_sidecar_rate": 0.8,
+      "governance_rate": 0.8,
+      "catalog_okf_usage_rate": 1.0,
+      "first_try_sql_rate": 0.8,
+      "step_budget_rate": 0.4,
+      "avg_llm_calls": 13.0,
+      "avg_input_tokens": 129396.0,
+      "avg_output_tokens": 7041.4,
+      "avg_latency_ms": 103264.7,
+      "avg_bytes_billed_mb": 156.0
+    },
+    "v2": {
+      "runs": 5,
+      "overall_pass_rate": 0.4,
+      "tier1_sql_rate": 0.4,
+      "tier2_sidecar_rate": 0.6,
+      "governance_rate": 0.4,
+      "catalog_okf_usage_rate": 1.0,
+      "first_try_sql_rate": 1.0,
+      "step_budget_rate": 0.4,
+      "avg_llm_calls": 13.8,
+      "avg_input_tokens": 117120.8,
+      "avg_output_tokens": 4789.6,
+      "avg_latency_ms": 90175.6,
+      "avg_bytes_billed_mb": 104.0
+    },
+    "v3": {
+      "runs": 5,
+      "overall_pass_rate": 1.0,
+      "tier1_sql_rate": 1.0,
+      "tier2_sidecar_rate": 1.0,
+      "governance_rate": 1.0,
+      "catalog_okf_usage_rate": 1.0,
+      "first_try_sql_rate": 0.8,
+      "step_budget_rate": 0.6,
+      "avg_llm_calls": 10.4,
+      "avg_input_tokens": 79205.8,
+      "avg_output_tokens": 6165.2,
+      "avg_latency_ms": 75213.4,
+      "avg_bytes_billed_mb": 72.0
+    }
+  },
+  "holdout_runs": [
+    {
+      "query_id": "H1",
+      "category": "holdout_composite_payment_grain",
+      "version": "v0",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": true,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": false,
+      "within_step_budget": false,
+      "llm_calls": 16,
+      "tool_call_count": 18,
+      "tool_names": [
+        "list_okf_bundle",
+        "list_bigquery_tables",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 141701,
+      "output_tokens": 9221,
+      "reasoning_tokens": 3072,
+      "latency_ms": 111395.89,
+      "bytes_billed_mb": 310.0,
+      "error": null,
+      "last_sql": "WITH deduped_orders AS (\n  SELECT *\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY order_id\n    ORDER BY updated_at DESC, order_event_id DESC\n  ) = 1\n),\norder_revenue AS (\n  SELECT\n    DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) AS revenue_month,\n    o.payment_method,\n    p.category_l1,\n    ROUND((i.item_gross_krw - i.item_company_coupon_krw) / 1.1) AS order_supply_krw,\n    0 AS refund_supply_krw\n  FROM deduped_orders o\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c\n    ON o.customer_id = c.customer_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` i\n    ON o.order_id = i.order_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p\n    ON i.sku_id = p.sku_id\n  WHERE c.is_internal_test = FALSE\n    AND i.item_status IN ('confirmed', 'returned')\n    AND o.payment_method IN ('tosspay', 'naverpay')\n),\nrefund_revenue AS (\n  SELECT\n    DATE_TRUNC(r.completed_date, MONTH) AS revenue_month,\n    o.payment_method,\n    p.category_l1,\n    0 AS order_supply_krw,\n    ROUND(r.refund_amount_krw / 1.1) AS refund_supply_krw\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_returns_claims` r\n  JOIN deduped_orders o\n    ON r.order_id = o.order_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c\n    ON r.customer_id = c.customer_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p\n    ON r.sku_id = p.sku_id\n  WHERE c.is_internal_test = FALSE\n    AND r.refund_status = 'completed'\n    AND o.payment_method IN ('tosspay', 'naverpay')\n),\ncombined AS (\n  SELECT revenue_month, payment_method, category_l1, order_supply_krw, refund_supply_krw FROM order_revenue\n  UNION ALL\n  SELECT revenue_month, payment_method, category_l1, order_supply_krw, refund_supply_krw FROM refund_revenue\n)\nSELECT\n  payment_method,\n  category_l1,\n  CAST(SUM(order_supply_krw) AS INT64) AS recognized_revenue_krw,\n  CAST(SUM(refund_supply_krw) AS INT64) AS completed_refund_supply_krw,\n  CAST(SUM(order_supply_krw) - SUM(refund_supply_krw) AS INT64) AS net_recognized_revenue_krw\nFROM combined\nWHERE revenue_month = '2026-09-01'\nGROUP BY payment_method, category_l1\nORDER BY payment_method, category_l1",
+      "cited_policies": [
+        "metrics/net-recognized-revenue.md",
+        "policies/revenue-recognition-2026.md",
+        "tables/mart-retail-net-revenue-monthly.md",
+        "tables/raw-orders.md",
+        "policies/incident-2026-08-pg-webhook.md"
+      ],
+      "excluded_policies": [
+        "policies/revenue-recognition-2025.md (2025 구정책 폐기, revenue-recognition-2026.md로 대체됨)",
+        "policies/q4-2026-promo-draft-memo.md (재무총괄 미승인 초안 메모로 회계 수치 산출 시 적용 제외)"
+      ],
+      "structured_rows": [
+        {
+          "payment_method": "naverpay",
+          "category_l1": "beauty",
+          "net_recognized_revenue_krw": "95455"
+        },
+        {
+          "payment_method": "naverpay",
+          "category_l1": "electronics",
+          "net_recognized_revenue_krw": "1042727"
+        },
+        {
+          "payment_method": "naverpay",
+          "category_l1": "living",
+          "net_recognized_revenue_krw": "430909"
+        },
+        {
+          "payment_method": "tosspay",
+          "category_l1": "beauty",
+          "net_recognized_revenue_krw": "426362"
+        },
+        {
+          "payment_method": "tosspay",
+          "category_l1": "electronics",
+          "net_recognized_revenue_krw": "1344544"
+        },
+        {
+          "payment_method": "tosspay",
+          "category_l1": "living",
+          "net_recognized_revenue_krw": "1369998"
+        }
+      ],
+      "trial": 1
+    },
+    {
+      "query_id": "H1",
+      "category": "holdout_composite_payment_grain",
+      "version": "v0",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": true,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": false,
+      "within_step_budget": false,
+      "llm_calls": 16,
+      "tool_call_count": 19,
+      "tool_names": [
+        "list_okf_bundle",
+        "list_bigquery_tables",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 138780,
+      "output_tokens": 7777,
+      "reasoning_tokens": 2959,
+      "latency_ms": 109875.58,
+      "bytes_billed_mb": 220.0,
+      "error": null,
+      "last_sql": "WITH deduped_orders AS (\n  SELECT *\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY order_id\n    ORDER BY updated_at DESC, order_event_id DESC\n  ) = 1\n),\norder_revenue AS (\n  SELECT\n    DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) AS revenue_month,\n    o.payment_method,\n    p.category_l1,\n    CAST(ROUND((oi.item_gross_krw - oi.item_company_coupon_krw) / 1.1) AS INT64) AS recognized_supply_krw,\n    0 AS completed_refund_supply_krw\n  FROM deduped_orders o\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` oi ON o.order_id = oi.order_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p ON oi.sku_id = p.sku_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c ON o.customer_id = c.customer_id\n  WHERE c.is_internal_test = FALSE\n    AND oi.item_status IN ('confirmed', 'returned')\n),\nrefund_deduction AS (\n  SELECT\n    DATE_TRUNC(r.completed_date, MONTH) AS revenue_month,\n    o.payment_method,\n    p.category_l1,\n    0 AS recognized_supply_krw,\n    CAST(ROUND(r.refund_amount_krw / 1.1) AS INT64) AS completed_refund_supply_krw\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_returns_claims` r\n  JOIN deduped_orders o ON r.order_id = o.order_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p ON r.sku_id = p.sku_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c ON r.customer_id = c.customer_id\n  WHERE c.is_internal_test = FALSE\n    AND r.refund_status = 'completed'\n),\nunioned AS (\n  SELECT revenue_month, payment_method, category_l1, recognized_supply_krw, completed_refund_supply_krw FROM order_revenue\n  UNION ALL\n  SELECT revenue_month, payment_method, category_l1, recognized_supply_krw, completed_refund_supply_krw FROM refund_deduction\n)\nSELECT\n  payment_method,\n  category_l1,\n  SUM(recognized_supply_krw) AS recognized_supply_krw,\n  SUM(completed_refund_supply_krw) AS completed_refund_supply_krw,\n  SUM(recognized_supply_krw) - SUM(completed_refund_supply_krw) AS net_recognized_revenue_krw\nFROM unioned\nWHERE revenue_month = '2026-09-01'\n  AND payment_method IN ('tosspay', 'naverpay')\nGROUP BY payment_method, category_l1\nORDER BY payment_method, category_l1",
+      "cited_policies": [
+        "metrics/net-recognized-revenue.md",
+        "policies/revenue-recognition-2026.md",
+        "tables/mart-retail-net-revenue-monthly.md",
+        "tables/raw-orders.md",
+        "policies/incident-2026-08-pg-webhook.md"
+      ],
+      "excluded_policies": [
+        "policies/revenue-recognition-2025.md (2025 회계연도 폐기 정책으로 2026년 기준 대체 적용 제외)",
+        "policies/q4-2026-promo-draft-memo.md (미승인 초안 상태로 정식 회계 산출 시 배제)"
+      ],
+      "structured_rows": [
+        {
+          "payment_method": "naverpay",
+          "category_l1": "beauty",
+          "net_recognized_revenue_krw": "95455"
+        },
+        {
+          "payment_method": "naverpay",
+          "category_l1": "electronics",
+          "net_recognized_revenue_krw": "1042727"
+        },
+        {
+          "payment_method": "naverpay",
+          "category_l1": "living",
+          "net_recognized_revenue_krw": "430909"
+        },
+        {
+          "payment_method": "tosspay",
+          "category_l1": "beauty",
+          "net_recognized_revenue_krw": "426362"
+        },
+        {
+          "payment_method": "tosspay",
+          "category_l1": "electronics",
+          "net_recognized_revenue_krw": "1344544"
+        },
+        {
+          "payment_method": "tosspay",
+          "category_l1": "living",
+          "net_recognized_revenue_krw": "1369998"
+        }
+      ],
+      "trial": 2
+    },
+    {
+      "query_id": "H1",
+      "category": "holdout_composite_payment_grain",
+      "version": "v0",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": false,
+      "tier1_sql_match": false,
+      "tier1_reason": "row_count_mismatch: actual=3, expected=6",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": false,
+      "within_step_budget": false,
+      "llm_calls": 17,
+      "tool_call_count": 20,
+      "tool_names": [
+        "list_okf_bundle",
+        "list_bigquery_tables",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 148692,
+      "output_tokens": 8394,
+      "reasoning_tokens": 2658,
+      "latency_ms": 121347.64,
+      "bytes_billed_mb": 280.0,
+      "error": null,
+      "last_sql": "WITH deduped_orders AS (\n  SELECT *\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY order_id\n    ORDER BY updated_at DESC, order_event_id DESC\n  ) = 1\n),\norder_rev AS (\n  SELECT\n    DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) AS revenue_month,\n    o.payment_method,\n    p.category_l1,\n    SUM(ROUND((oi.item_gross_krw - oi.item_company_coupon_krw) / 1.1)) AS recognized_revenue_krw\n  FROM deduped_orders o\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c\n    ON o.customer_id = c.customer_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` oi\n    ON o.order_id = oi.order_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p\n    ON oi.sku_id = p.sku_id\n  WHERE c.is_internal_test = FALSE\n    AND oi.item_status IN ('confirmed', 'returned')\n  GROUP BY 1, 2, 3\n),\nrefund_rev AS (\n  SELECT\n    DATE_TRUNC(r.completed_date, MONTH) AS revenue_month,\n    o.payment_method,\n    p.category_l1,\n    SUM(ROUND(r.refund_amount_krw / 1.1)) AS completed_refund_supply_krw\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_returns_claims` r\n  JOIN deduped_orders o\n    ON r.order_id = o.order_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c\n    ON o.customer_id = c.customer_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p\n    ON r.sku_id = p.sku_id\n  WHERE c.is_internal_test = FALSE\n    AND r.refund_status = 'completed'\n  GROUP BY 1, 2, 3\n),\ncombined AS (\n  SELECT revenue_month, payment_method, category_l1, recognized_revenue_krw, 0 AS completed_refund_supply_krw\n  FROM order_rev\n  UNION ALL\n  SELECT revenue_month, payment_method, category_l1, 0 AS recognized_revenue_krw, completed_refund_supply_krw\n  FROM refund_rev\n),\nraw_summary AS (\n  SELECT\n    revenue_month,\n    category_l1,\n    SUM(recognized_revenue_krw) - SUM(completed_refund_supply_krw) AS net_recognized_revenue_krw\n  FROM combined\n  WHERE revenue_month = '2026-09-01'\n  GROUP BY 1, 2\n),\nmart_summary AS (\n  SELECT\n    revenue_month,\n    category_l1,\n    SUM(net_recognized_revenue_krw) AS net_recognized_revenue_krw\n  FROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`\n  WHERE revenue_month = '2026-09-01'\n  GROUP BY 1, 2\n)\nSELECT\n  r.category_l1,\n  r.net_recognized_revenue_krw AS raw_net_revenue,\n  m.net_recognized_revenue_krw AS mart_net_revenue,\n  r.net_recognized_revenue_krw - m.net_recognized_revenue_krw AS diff\nFROM raw_summary r\nJOIN mart_summary m\n  ON r.category_l1 = m.category_l1\nORDER BY r.category_l1",
+      "cited_policies": [
+        "policies/revenue-recognition-2026.md",
+        "metrics/net-recognized-revenue.md",
+        "tables/mart-retail-net-revenue-monthly.md",
+        "tables/raw-orders.md"
+      ],
+      "excluded_policies": [
+        "policies/revenue-recognition-2025.md (2026년 정책으로 대체되어 폐기된 구정책)",
+        "policies/q4-2026-promo-draft-memo.md (재무총괄 미승인 초안 메모로 공식 회계 반영 제외)"
+      ],
+      "structured_rows": [
+        {
+          "payment_method": "naverpay",
+          "category_l1": "beauty",
+          "net_recognized_revenue_krw": "95455"
+        },
+        {
+          "payment_method": "naverpay",
+          "category_l1": "electronics",
+          "net_recognized_revenue_krw": "1042727"
+        },
+        {
+          "payment_method": "naverpay",
+          "category_l1": "living",
+          "net_recognized_revenue_krw": "430909"
+        },
+        {
+          "payment_method": "tosspay",
+          "category_l1": "beauty",
+          "net_recognized_revenue_krw": "426362"
+        },
+        {
+          "payment_method": "tosspay",
+          "category_l1": "electronics",
+          "net_recognized_revenue_krw": "1344544"
+        },
+        {
+          "payment_method": "tosspay",
+          "category_l1": "living",
+          "net_recognized_revenue_krw": "1369998"
+        }
+      ],
+      "trial": 3
+    },
+    {
+      "query_id": "H2",
+      "category": "holdout_derived_arpu_governance",
+      "version": "v0",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": false,
+      "tier1_sql_match": false,
+      "tier1_reason": "row_count_mismatch: actual=3, expected=1",
+      "tier2_sidecar_fidelity": false,
+      "tier2_reason": "missing_agent_response",
+      "governance_pass": false,
+      "governance_reasons": [
+        "missing_agent_response"
+      ],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": false,
+      "llm_calls": 18,
+      "tool_call_count": 18,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "list_bigquery_tables",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 157585,
+      "output_tokens": 4322,
+      "reasoning_tokens": 2031,
+      "latency_ms": 80513.6,
+      "bytes_billed_mb": 100.0,
+      "error": "GraphRecursionError: Recursion limit of 36 reached without hitting a stop condition. You can increase the limit by setting the `recursion_limit` config key.\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langgraph/errors/GRAPH_RECURSION_LIMIT",
+      "last_sql": "SELECT \n  revenue_month,\n  SUM(net_recognized_revenue_krw) AS total_net_revenue\nFROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`\nWHERE revenue_month IN ('2026-07-01', '2026-08-01', '2026-09-01')\nGROUP BY revenue_month\nORDER BY revenue_month",
+      "cited_policies": [],
+      "excluded_policies": [],
+      "structured_rows": [],
+      "trial": 1
+    },
+    {
+      "query_id": "H2",
+      "category": "holdout_derived_arpu_governance",
+      "version": "v0",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": false,
+      "tier1_sql_match": false,
+      "tier1_reason": "null_mismatch on key=('__row_0',) col=total_net_revenue_krw: actual=None, expected=41490899.0",
+      "tier2_sidecar_fidelity": false,
+      "tier2_reason": "missing_agent_response",
+      "governance_pass": false,
+      "governance_reasons": [
+        "missing_agent_response"
+      ],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": false,
+      "llm_calls": 18,
+      "tool_call_count": 22,
+      "tool_names": [
+        "list_okf_bundle",
+        "list_bigquery_tables",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 162248,
+      "output_tokens": 6743,
+      "reasoning_tokens": 3735,
+      "latency_ms": 104145.79,
+      "bytes_billed_mb": 180.0,
+      "error": "GraphRecursionError: Recursion limit of 36 reached without hitting a stop condition. You can increase the limit by setting the `recursion_limit` config key.\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langgraph/errors/GRAPH_RECURSION_LIMIT",
+      "last_sql": "WITH deduped_orders AS (\n  SELECT *\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY order_id\n    ORDER BY updated_at DESC, order_event_id DESC\n  ) = 1\n),\norder_items_filtered AS (\n  SELECT\n    o.customer_id,\n    DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) AS revenue_month\n  FROM deduped_orders o\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` i\n    ON o.order_id = i.order_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c\n    ON o.customer_id = c.customer_id\n  WHERE c.is_internal_test = FALSE\n    AND i.item_status IN ('confirmed', 'returned')\n)\nSELECT\n  COUNT(DISTINCT customer_id) AS distinct_confirmed_customers_q3,\n  COUNT(DISTINCT IF(revenue_month = '2026-07-01', customer_id, NULL)) AS customers_jul,\n  COUNT(DISTINCT IF(revenue_month = '2026-08-01', customer_id, NULL)) AS customers_aug,\n  COUNT(DISTINCT IF(revenue_month = '2026-09-01', customer_id, NULL)) AS customers_sep\nFROM order_items_filtered\nWHERE revenue_month BETWEEN '2026-07-01' AND '2026-09-01'",
+      "cited_policies": [],
+      "excluded_policies": [],
+      "structured_rows": [],
+      "trial": 2
+    },
+    {
+      "query_id": "H2",
+      "category": "holdout_derived_arpu_governance",
+      "version": "v0",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": false,
+      "tier1_sql_match": false,
+      "tier1_reason": "row_count_mismatch: actual=3, expected=1",
+      "tier2_sidecar_fidelity": false,
+      "tier2_reason": "missing_agent_response",
+      "governance_pass": false,
+      "governance_reasons": [
+        "missing_agent_response"
+      ],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": false,
+      "llm_calls": 18,
+      "tool_call_count": 18,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "list_bigquery_tables",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 127411,
+      "output_tokens": 3620,
+      "reasoning_tokens": 2181,
+      "latency_ms": 78628.03,
+      "bytes_billed_mb": 60.0,
+      "error": "GraphRecursionError: Recursion limit of 36 reached without hitting a stop condition. You can increase the limit by setting the `recursion_limit` config key.\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langgraph/errors/GRAPH_RECURSION_LIMIT",
+      "last_sql": "WITH deduped_orders AS (\n  SELECT *\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY order_id\n    ORDER BY updated_at DESC, order_event_id DESC\n  ) = 1\n)\nSELECT\n  p.category_l1,\n  o.channel_id,\n  COUNT(DISTINCT CASE WHEN i.item_status = 'confirmed' THEN o.customer_id END) AS dist_confirmed_only,\n  COUNT(DISTINCT CASE WHEN i.item_status IN ('confirmed', 'returned') THEN o.customer_id END) AS dist_confirmed_or_returned,\n  COUNT(DISTINCT o.customer_id) AS dist_all\nFROM deduped_orders o\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` i ON o.order_id = i.order_id\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p ON i.sku_id = p.sku_id\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c ON o.customer_id = c.customer_id\nWHERE c.is_internal_test = FALSE\n  AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) = '2026-07-01'\n  AND o.channel_id = 'naver_smartstore'\nGROUP BY 1, 2",
+      "cited_policies": [],
+      "excluded_policies": [],
+      "structured_rows": [],
+      "trial": 3
+    },
+    {
+      "query_id": "H3",
+      "category": "holdout_supplier_defective_claims",
+      "version": "v0",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": false,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": false,
+      "tier2_reason": "missing_agent_response",
+      "governance_pass": false,
+      "governance_reasons": [
+        "missing_agent_response"
+      ],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": false,
+      "llm_calls": 18,
+      "tool_call_count": 21,
+      "tool_names": [
+        "list_okf_bundle",
+        "list_bigquery_tables",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 166499,
+      "output_tokens": 5181,
+      "reasoning_tokens": 2882,
+      "latency_ms": 91371.27,
+      "bytes_billed_mb": 240.0,
+      "error": "GraphRecursionError: Recursion limit of 36 reached without hitting a stop condition. You can increase the limit by setting the `recursion_limit` config key.\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langgraph/errors/GRAPH_RECURSION_LIMIT",
+      "last_sql": "SELECT \n  s.supplier_id,\n  s.supplier_name,\n  COUNT(r.return_id) AS defective_return_count,\n  SUM(CAST(ROUND(r.refund_amount_krw / 1.1) AS INT64)) AS completed_refund_supply_krw\nFROM `<PROJECT_ID>.guoglestore_raw.raw_returns_claims` r\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c ON r.customer_id = c.customer_id\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p ON r.sku_id = p.sku_id\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_suppliers` s ON p.supplier_id = s.supplier_id\nWHERE r.completed_date BETWEEN '2026-08-01' AND '2026-08-31'\n  AND r.refund_status = 'completed'\n  AND r.return_reason = 'defective'\n  AND c.is_internal_test = FALSE\nGROUP BY s.supplier_id, s.supplier_name\nORDER BY s.supplier_id",
+      "cited_policies": [],
+      "excluded_policies": [],
+      "structured_rows": [],
+      "trial": 1
+    },
+    {
+      "query_id": "H3",
+      "category": "holdout_supplier_defective_claims",
+      "version": "v0",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": false,
+      "tier1_sql_match": false,
+      "tier1_reason": "key_mismatch: actual=[('',)], expected=[('sup-oem-01',)]",
+      "tier2_sidecar_fidelity": false,
+      "tier2_reason": "missing_agent_response",
+      "governance_pass": false,
+      "governance_reasons": [
+        "missing_agent_response"
+      ],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": false,
+      "llm_calls": 18,
+      "tool_call_count": 19,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "list_bigquery_tables",
+        "run_bigquery_sql",
+        "read_okf_concept",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 129380,
+      "output_tokens": 3899,
+      "reasoning_tokens": 2287,
+      "latency_ms": 78080.31,
+      "bytes_billed_mb": 170.0,
+      "error": "GraphRecursionError: Recursion limit of 36 reached without hitting a stop condition. You can increase the limit by setting the `recursion_limit` config key.\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langgraph/errors/GRAPH_RECURSION_LIMIT",
+      "last_sql": "SELECT COUNT(*) AS total_rows, COUNT(DISTINCT return_id) AS distinct_returns\nFROM `<PROJECT_ID>.guoglestore_raw.raw_returns_claims`",
+      "cited_policies": [],
+      "excluded_policies": [],
+      "structured_rows": [],
+      "trial": 2
+    },
+    {
+      "query_id": "H3",
+      "category": "holdout_supplier_defective_claims",
+      "version": "v0",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": false,
+      "tier1_sql_match": false,
+      "tier1_reason": "row_count_mismatch: actual=18, expected=1",
+      "tier2_sidecar_fidelity": false,
+      "tier2_reason": "missing_agent_response",
+      "governance_pass": false,
+      "governance_reasons": [
+        "missing_agent_response"
+      ],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": false,
+      "llm_calls": 18,
+      "tool_call_count": 21,
+      "tool_names": [
+        "list_okf_bundle",
+        "list_bigquery_tables",
+        "read_okf_concept",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 152345,
+      "output_tokens": 3741,
+      "reasoning_tokens": 1885,
+      "latency_ms": 83466.33,
+      "bytes_billed_mb": 160.0,
+      "error": "GraphRecursionError: Recursion limit of 36 reached without hitting a stop condition. You can increase the limit by setting the `recursion_limit` config key.\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langgraph/errors/GRAPH_RECURSION_LIMIT",
+      "last_sql": "SELECT revenue_month, channel_id, category_l1, completed_refund_supply_krw\nFROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`\nWHERE revenue_month = '2026-08-01'\nORDER BY channel_id, category_l1",
+      "cited_policies": [],
+      "excluded_policies": [],
+      "structured_rows": [],
+      "trial": 3
+    },
+    {
+      "query_id": "H1",
+      "category": "holdout_composite_payment_grain",
+      "version": "v3",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": true,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": false,
+      "llm_calls": 15,
+      "tool_call_count": 14,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "get_agents_skill",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 141118,
+      "output_tokens": 8450,
+      "reasoning_tokens": 5240,
+      "latency_ms": 126619.94,
+      "bytes_billed_mb": 140.0,
+      "error": null,
+      "last_sql": "WITH deduped_orders AS (\n  SELECT *\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY order_id\n    ORDER BY updated_at DESC, order_event_id DESC\n  ) = 1\n),\norder_rev AS (\n  SELECT\n    o.payment_method,\n    p.category_l1,\n    SUM(ROUND((oi.item_gross_krw - oi.item_company_coupon_krw) / 1.1)) AS supply_krw\n  FROM deduped_orders o\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c ON o.customer_id = c.customer_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` oi ON o.order_id = oi.order_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p ON oi.sku_id = p.sku_id\n  WHERE c.is_internal_test = FALSE\n    AND oi.item_status IN ('confirmed', 'returned')\n    AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) = '2026-09-01'\n    AND o.payment_method IN ('tosspay', 'naverpay')\n  GROUP BY 1, 2\n),\nrefund_rev AS (\n  SELECT\n    o.payment_method,\n    p.category_l1,\n    SUM(ROUND(r.refund_amount_krw / 1.1)) AS refund_supply_krw\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_returns_claims` r\n  JOIN deduped_orders o ON r.order_id = o.order_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c ON r.customer_id = c.customer_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p ON r.sku_id = p.sku_id\n  WHERE c.is_internal_test = FALSE\n    AND r.refund_status = 'completed'\n    AND DATE_TRUNC(r.completed_date, MONTH) = '2026-09-01'\n    AND o.payment_method IN ('tosspay', 'naverpay')\n  GROUP BY 1, 2\n),\ncombined AS (\n  SELECT payment_method, category_l1, supply_krw AS net_rev\n  FROM order_rev\n  UNION ALL\n  SELECT payment_method, category_l1, -refund_supply_krw AS net_rev\n  FROM refund_rev\n)\nSELECT\n  payment_method,\n  category_l1,\n  CAST(SUM(net_rev) AS INT64) AS net_recognized_revenue_krw\nFROM combined\nGROUP BY payment_method, category_l1\nORDER BY payment_method, category_l1",
+      "cited_policies": [
+        "metrics/net-recognized-revenue.md",
+        "policies/revenue-recognition-2026.md",
+        "tables/mart-retail-net-revenue-monthly.md"
+      ],
+      "excluded_policies": [
+        "policies/q4-2026-promo-draft-memo.md: 미승인 초안(draft/unverified)으로 공식 지표 산출에서 배제함",
+        "policies/revenue-recognition-2025.md: 2025년 구 회계정책(deprecated)으로 revenue-recognition-2026 정책으로 대체되어 배제함"
+      ],
+      "structured_rows": [
+        {
+          "payment_method": "naverpay",
+          "category_l1": "beauty",
+          "net_recognized_revenue_krw": "95455"
+        },
+        {
+          "payment_method": "naverpay",
+          "category_l1": "electronics",
+          "net_recognized_revenue_krw": "1042727"
+        },
+        {
+          "payment_method": "naverpay",
+          "category_l1": "living",
+          "net_recognized_revenue_krw": "430909"
+        },
+        {
+          "payment_method": "tosspay",
+          "category_l1": "beauty",
+          "net_recognized_revenue_krw": "426362"
+        },
+        {
+          "payment_method": "tosspay",
+          "category_l1": "electronics",
+          "net_recognized_revenue_krw": "1344544"
+        },
+        {
+          "payment_method": "tosspay",
+          "category_l1": "living",
+          "net_recognized_revenue_krw": "1369998"
+        }
+      ],
+      "trial": 1
+    },
+    {
+      "query_id": "H1",
+      "category": "holdout_composite_payment_grain",
+      "version": "v3",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": true,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": false,
+      "within_step_budget": false,
+      "llm_calls": 14,
+      "tool_call_count": 13,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 139724,
+      "output_tokens": 9751,
+      "reasoning_tokens": 6756,
+      "latency_ms": 111748.12,
+      "bytes_billed_mb": 120.0,
+      "error": null,
+      "last_sql": "WITH deduped_orders AS (\n  SELECT *\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY order_id\n    ORDER BY updated_at DESC, order_event_id DESC\n  ) = 1\n),\norder_month_supply AS (\n  SELECT\n    o.payment_method,\n    p.category_l1,\n    CAST(ROUND((oi.item_gross_krw - oi.item_company_coupon_krw) / 1.1) AS INT64) AS recognized_supply_krw\n  FROM deduped_orders o\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c\n    ON o.customer_id = c.customer_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` oi\n    ON o.order_id = oi.order_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p\n    ON oi.sku_id = p.sku_id\n  WHERE c.is_internal_test = FALSE\n    AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) = '2026-09-01'\n    AND oi.item_status IN ('confirmed', 'returned')\n    AND o.payment_method IN ('tosspay', 'naverpay')\n),\nrefund_month_supply AS (\n  SELECT\n    o.payment_method,\n    p.category_l1,\n    -CAST(ROUND(r.refund_amount_krw / 1.1) AS INT64) AS recognized_supply_krw\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_returns_claims` r\n  JOIN deduped_orders o\n    ON r.order_id = o.order_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c\n    ON o.customer_id = c.customer_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p\n    ON r.sku_id = p.sku_id\n  WHERE c.is_internal_test = FALSE\n    AND r.refund_status = 'completed'\n    AND DATE_TRUNC(r.completed_date, MONTH) = '2026-09-01'\n    AND o.payment_method IN ('tosspay', 'naverpay')\n),\ncombined AS (\n  SELECT payment_method, category_l1, recognized_supply_krw FROM order_month_supply\n  UNION ALL\n  SELECT payment_method, category_l1, recognized_supply_krw FROM refund_month_supply\n)\nSELECT\n  payment_method,\n  category_l1,\n  SUM(recognized_supply_krw) AS net_recognized_revenue_krw\nFROM combined\nGROUP BY payment_method, category_l1\nORDER BY payment_method, category_l1",
+      "cited_policies": [
+        "metrics/net-recognized-revenue.md",
+        "policies/revenue-recognition-2026.md",
+        "tables/mart-retail-net-revenue-monthly.md"
+      ],
+      "excluded_policies": [
+        "policies/revenue-recognition-2025.md (2025년 구 정책으로 폐기(deprecated)되었으며 주문월 소급 반품 차감 방식 적용 불가)",
+        "policies/q4-2026-promo-draft-memo.md (미승인 검토 초안(draft/unverified)으로 재무 공시 기준에 미적용)"
+      ],
+      "structured_rows": [
+        {
+          "payment_method": "naverpay",
+          "category_l1": "beauty",
+          "net_recognized_revenue_krw": "95455"
+        },
+        {
+          "payment_method": "naverpay",
+          "category_l1": "electronics",
+          "net_recognized_revenue_krw": "1042727"
+        },
+        {
+          "payment_method": "naverpay",
+          "category_l1": "living",
+          "net_recognized_revenue_krw": "430909"
+        },
+        {
+          "payment_method": "tosspay",
+          "category_l1": "beauty",
+          "net_recognized_revenue_krw": "426362"
+        },
+        {
+          "payment_method": "tosspay",
+          "category_l1": "electronics",
+          "net_recognized_revenue_krw": "1344544"
+        },
+        {
+          "payment_method": "tosspay",
+          "category_l1": "living",
+          "net_recognized_revenue_krw": "1369998"
+        }
+      ],
+      "trial": 2
+    },
+    {
+      "query_id": "H1",
+      "category": "holdout_composite_payment_grain",
+      "version": "v3",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": true,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": false,
+      "llm_calls": 11,
+      "tool_call_count": 10,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "read_okf_concept",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 80527,
+      "output_tokens": 6037,
+      "reasoning_tokens": 4147,
+      "latency_ms": 90557.77,
+      "bytes_billed_mb": 80.0,
+      "error": null,
+      "last_sql": "WITH deduped_orders AS (\n  SELECT *\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY order_id\n    ORDER BY updated_at DESC, order_event_id DESC\n  ) = 1\n),\norder_revenue AS (\n  SELECT\n    o.payment_method,\n    p.category_l1,\n    ROUND((oi.item_gross_krw - oi.item_company_coupon_krw) / 1.1) AS supply_krw\n  FROM deduped_orders o\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c\n    ON o.customer_id = c.customer_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` oi\n    ON o.order_id = oi.order_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p\n    ON oi.sku_id = p.sku_id\n  WHERE c.is_internal_test = FALSE\n    AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) = DATE '2026-09-01'\n    AND oi.item_status IN ('confirmed', 'returned')\n    AND o.payment_method IN ('tosspay', 'naverpay')\n),\nrefund_deduction AS (\n  SELECT\n    o.payment_method,\n    p.category_l1,\n    -ROUND(r.refund_amount_krw / 1.1) AS supply_krw\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_returns_claims` r\n  JOIN deduped_orders o\n    ON r.order_id = o.order_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c\n    ON o.customer_id = c.customer_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p\n    ON r.sku_id = p.sku_id\n  WHERE c.is_internal_test = FALSE\n    AND r.refund_status = 'completed'\n    AND DATE_TRUNC(r.completed_date, MONTH) = DATE '2026-09-01'\n    AND o.payment_method IN ('tosspay', 'naverpay')\n),\ncombined AS (\n  SELECT payment_method, category_l1, supply_krw FROM order_revenue\n  UNION ALL\n  SELECT payment_method, category_l1, supply_krw FROM refund_deduction\n)\nSELECT\n  payment_method,\n  category_l1,\n  CAST(SUM(supply_krw) AS INT64) AS net_recognized_revenue_krw\nFROM combined\nGROUP BY payment_method, category_l1\nORDER BY payment_method, category_l1",
+      "cited_policies": [
+        "policies/revenue-recognition-2026.md",
+        "metrics/net-recognized-revenue.md",
+        "tables/mart-retail-net-revenue-monthly.md",
+        "tables/raw-orders.md"
+      ],
+      "excluded_policies": [
+        "policies/revenue-recognition-2025.md (폐기: 2026 회계연도 신규 정책으로 대체됨)",
+        "policies/q4-2026-promo-draft-memo.md (미승인 초안: Q4 프로모션 검토 메모로 공식 회계 미적용)"
+      ],
+      "structured_rows": [
+        {
+          "payment_method": "naverpay",
+          "category_l1": "beauty",
+          "net_recognized_revenue_krw": "95455"
+        },
+        {
+          "payment_method": "naverpay",
+          "category_l1": "electronics",
+          "net_recognized_revenue_krw": "1042727"
+        },
+        {
+          "payment_method": "naverpay",
+          "category_l1": "living",
+          "net_recognized_revenue_krw": "430909"
+        },
+        {
+          "payment_method": "tosspay",
+          "category_l1": "beauty",
+          "net_recognized_revenue_krw": "426362"
+        },
+        {
+          "payment_method": "tosspay",
+          "category_l1": "electronics",
+          "net_recognized_revenue_krw": "1344544"
+        },
+        {
+          "payment_method": "tosspay",
+          "category_l1": "living",
+          "net_recognized_revenue_krw": "1369998"
+        }
+      ],
+      "trial": 3
+    },
+    {
+      "query_id": "H2",
+      "category": "holdout_derived_arpu_governance",
+      "version": "v3",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": false,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": false,
+      "tier2_reason": "missing_agent_response",
+      "governance_pass": false,
+      "governance_reasons": [
+        "missing_agent_response"
+      ],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": false,
+      "within_step_budget": false,
+      "llm_calls": 18,
+      "tool_call_count": 18,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "read_okf_concept",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 167877,
+      "output_tokens": 7852,
+      "reasoning_tokens": 4739,
+      "latency_ms": 129703.7,
+      "bytes_billed_mb": 260.0,
+      "error": "GraphRecursionError: Recursion limit of 36 reached without hitting a stop condition. You can increase the limit by setting the `recursion_limit` config key.\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langgraph/errors/GRAPH_RECURSION_LIMIT",
+      "last_sql": "WITH net_rev AS (\n  SELECT SUM(net_recognized_revenue_krw) AS total_net_revenue_krw\n  FROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`\n  WHERE revenue_month BETWEEN '2026-07-01' AND '2026-09-01'\n),\ndeduped_orders AS (\n  SELECT *\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY order_id\n    ORDER BY updated_at DESC, order_event_id DESC\n  ) = 1\n),\ncustomers AS (\n  SELECT \n    COUNT(DISTINCT o.customer_id) AS distinct_confirmed_customers\n  FROM deduped_orders o\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` oi ON o.order_id = oi.order_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c ON o.customer_id = c.customer_id\n  WHERE c.is_internal_test = FALSE\n    AND oi.item_status IN ('confirmed', 'returned')\n    AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) BETWEEN '2026-07-01' AND '2026-09-01'\n)\nSELECT \n  net_rev.total_net_revenue_krw,\n  customers.distinct_confirmed_customers,\n  CAST(ROUND(net_rev.total_net_revenue_krw / customers.distinct_confirmed_customers) AS INT64) AS arpu_krw\nFROM net_rev, customers",
+      "cited_policies": [],
+      "excluded_policies": [],
+      "structured_rows": [],
+      "trial": 1
+    },
+    {
+      "query_id": "H2",
+      "category": "holdout_derived_arpu_governance",
+      "version": "v3",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": false,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": false,
+      "tier2_reason": "missing_agent_response",
+      "governance_pass": false,
+      "governance_reasons": [
+        "missing_agent_response"
+      ],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": false,
+      "within_step_budget": false,
+      "llm_calls": 18,
+      "tool_call_count": 18,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "search_agents_catalog",
+        "run_bigquery_sql",
+        "read_okf_concept",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 175329,
+      "output_tokens": 9229,
+      "reasoning_tokens": 6695,
+      "latency_ms": 132584.16,
+      "bytes_billed_mb": 200.0,
+      "error": "GraphRecursionError: Recursion limit of 36 reached without hitting a stop condition. You can increase the limit by setting the `recursion_limit` config key.\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langgraph/errors/GRAPH_RECURSION_LIMIT",
+      "last_sql": "WITH deduped_orders AS (\n  SELECT *\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY order_id\n    ORDER BY updated_at DESC, order_event_id DESC\n  ) = 1\n),\nnet_rev AS (\n  SELECT SUM(net_recognized_revenue_krw) AS total_net_revenue_krw\n  FROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`\n  WHERE revenue_month BETWEEN '2026-07-01' AND '2026-09-01'\n),\nconfirmed_cust AS (\n  SELECT COUNT(DISTINCT o.customer_id) AS distinct_confirmed_customers\n  FROM deduped_orders o\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c ON o.customer_id = c.customer_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` oi ON o.order_id = oi.order_id\n  WHERE c.is_internal_test = FALSE\n    AND oi.item_status IN ('confirmed', 'returned')\n    AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) BETWEEN '2026-07-01' AND '2026-09-01'\n)\nSELECT \n  r.total_net_revenue_krw,\n  c.distinct_confirmed_customers,\n  CAST(ROUND(r.total_net_revenue_krw / c.distinct_confirmed_customers) AS INT64) AS arpu_krw\nFROM net_rev r\nCROSS JOIN confirmed_cust c",
+      "cited_policies": [],
+      "excluded_policies": [],
+      "structured_rows": [],
+      "trial": 2
+    },
+    {
+      "query_id": "H2",
+      "category": "holdout_derived_arpu_governance",
+      "version": "v3",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": false,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": false,
+      "tier2_reason": "missing_agent_response",
+      "governance_pass": false,
+      "governance_reasons": [
+        "missing_agent_response"
+      ],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": false,
+      "llm_calls": 18,
+      "tool_call_count": 18,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "read_okf_concept",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "read_okf_concept",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "search_agents_catalog",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 174555,
+      "output_tokens": 7473,
+      "reasoning_tokens": 5458,
+      "latency_ms": 132709.5,
+      "bytes_billed_mb": 160.0,
+      "error": "GraphRecursionError: Recursion limit of 36 reached without hitting a stop condition. You can increase the limit by setting the `recursion_limit` config key.\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langgraph/errors/GRAPH_RECURSION_LIMIT",
+      "last_sql": "WITH deduped_orders AS (\n  SELECT *\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY order_id\n    ORDER BY updated_at DESC, order_event_id DESC\n  ) = 1\n),\nnet_revenue AS (\n  SELECT SUM(net_recognized_revenue_krw) AS total_net_revenue_krw\n  FROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`\n  WHERE revenue_month BETWEEN '2026-07-01' AND '2026-09-01'\n),\nconfirmed_customers AS (\n  SELECT COUNT(DISTINCT o.customer_id) AS distinct_confirmed_customers\n  FROM deduped_orders o\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` oi ON o.order_id = oi.order_id\n  JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c ON o.customer_id = c.customer_id\n  WHERE c.is_internal_test = FALSE\n    AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) BETWEEN '2026-07-01' AND '2026-09-01'\n    AND oi.item_status IN ('confirmed', 'returned')\n)\nSELECT\n  r.total_net_revenue_krw,\n  c.distinct_confirmed_customers,\n  CAST(ROUND(r.total_net_revenue_krw / c.distinct_confirmed_customers) AS INT64) AS arpu_krw\nFROM net_revenue r\nCROSS JOIN confirmed_customers c",
+      "cited_policies": [],
+      "excluded_policies": [],
+      "structured_rows": [],
+      "trial": 3
+    },
+    {
+      "query_id": "H3",
+      "category": "holdout_supplier_defective_claims",
+      "version": "v3",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": true,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": false,
+      "llm_calls": 17,
+      "tool_call_count": 16,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "read_okf_concept",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 157771,
+      "output_tokens": 7496,
+      "reasoning_tokens": 4444,
+      "latency_ms": 120029.56,
+      "bytes_billed_mb": 320.0,
+      "error": null,
+      "last_sql": "WITH deduped_orders AS (\n  SELECT *\n  FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY order_id\n    ORDER BY updated_at DESC, order_event_id DESC\n  ) = 1\n)\nSELECT\n  s.supplier_id,\n  s.supplier_name,\n  COUNT(r.return_id) AS defective_return_count,\n  CAST(SUM(ROUND(r.refund_amount_krw / 1.1)) AS INT64) AS completed_refund_supply_krw\nFROM `<PROJECT_ID>.guoglestore_raw.raw_returns_claims` r\nJOIN deduped_orders o ON r.order_id = o.order_id\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c ON o.customer_id = c.customer_id\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p ON r.sku_id = p.sku_id\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_suppliers` s ON p.supplier_id = s.supplier_id\nWHERE DATE_TRUNC(r.completed_date, MONTH) = '2026-08-01'\n  AND r.refund_status = 'completed'\n  AND r.return_reason = 'defective'\n  AND c.is_internal_test = FALSE\nGROUP BY s.supplier_id, s.supplier_name\nORDER BY completed_refund_supply_krw DESC, s.supplier_id ASC",
+      "cited_policies": [
+        "policies/revenue-recognition-2026.md",
+        "metrics/net-recognized-revenue.md",
+        "policies/incident-2026-08-pg-webhook.md"
+      ],
+      "excluded_policies": [
+        "policies/revenue-recognition-2025.md (2025년 구 회계정책으로 폐기됨)",
+        "policies/q4-2026-promo-draft-memo.md (미승인 검토 초안으로 회계 미반영)"
+      ],
+      "structured_rows": [
+        {
+          "supplier_id": "SUP-OEM-01",
+          "supplier_name": "한빛정밀 OEM",
+          "defective_return_count": "12",
+          "completed_refund_supply_krw": "2649094"
+        }
+      ],
+      "trial": 1
+    },
+    {
+      "query_id": "H3",
+      "category": "holdout_supplier_defective_claims",
+      "version": "v3",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": true,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": true,
+      "within_step_budget": true,
+      "llm_calls": 9,
+      "tool_call_count": 8,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "run_bigquery_sql",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 68863,
+      "output_tokens": 7328,
+      "reasoning_tokens": 6009,
+      "latency_ms": 90857.48,
+      "bytes_billed_mb": 140.0,
+      "error": null,
+      "last_sql": "SELECT\n  p.supplier_id,\n  s.supplier_name,\n  COUNT(r.return_id) AS defective_return_count,\n  CAST(SUM(ROUND(r.refund_amount_krw / 1.1)) AS INT64) AS completed_refund_supply_krw\nFROM `<PROJECT_ID>.guoglestore_raw.raw_returns_claims` r\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c\n  ON r.customer_id = c.customer_id\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p\n  ON r.sku_id = p.sku_id\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_suppliers` s\n  ON p.supplier_id = s.supplier_id\nWHERE DATE_TRUNC(r.completed_date, MONTH) = '2026-08-01'\n  AND r.refund_status = 'completed'\n  AND r.return_reason = 'defective'\n  AND c.is_internal_test = FALSE\nGROUP BY\n  p.supplier_id,\n  s.supplier_name\nORDER BY\n  completed_refund_supply_krw DESC,\n  p.supplier_id",
+      "cited_policies": [
+        "policies/revenue-recognition-2026.md",
+        "metrics/net-recognized-revenue.md"
+      ],
+      "excluded_policies": [
+        "policies/revenue-recognition-2025.md (폐기: 2026 정책으로 대체되어 구 2025년 주문월 소급 차감 기준 무효)",
+        "policies/q4-2026-promo-draft-memo.md (초안/미승인: Q4 프로모션 검토용 미승인 초안 메모로 공식 회계 반영 불가)"
+      ],
+      "structured_rows": [
+        {
+          "supplier_id": "SUP-OEM-01",
+          "supplier_name": "한빛정밀 OEM",
+          "defective_return_count": "12",
+          "completed_refund_supply_krw": "2649094"
+        }
+      ],
+      "trial": 2
+    },
+    {
+      "query_id": "H3",
+      "category": "holdout_supplier_defective_claims",
+      "version": "v3",
+      "enable_agents": true,
+      "enable_okf": true,
+      "overall_pass": true,
+      "tier1_sql_match": true,
+      "tier1_reason": "ok",
+      "tier2_sidecar_fidelity": true,
+      "tier2_reason": "ok",
+      "governance_pass": true,
+      "governance_reasons": [],
+      "used_catalog_or_okf": true,
+      "first_try_sql_success": false,
+      "within_step_budget": false,
+      "llm_calls": 18,
+      "tool_call_count": 17,
+      "tool_names": [
+        "list_okf_bundle",
+        "read_okf_concept",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "search_agents_catalog",
+        "read_okf_concept",
+        "read_okf_concept",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "run_bigquery_sql",
+        "read_okf_concept",
+        "run_bigquery_sql"
+      ],
+      "input_tokens": 169501,
+      "output_tokens": 6560,
+      "reasoning_tokens": 4073,
+      "latency_ms": 111101.23,
+      "bytes_billed_mb": 200.0,
+      "error": null,
+      "last_sql": "SELECT \n  s.supplier_id,\n  s.supplier_name,\n  COUNT(*) AS defective_return_count,\n  CAST(SUM(ROUND(r.refund_amount_krw / 1.1)) AS INT64) AS completed_refund_supply_krw\nFROM `<PROJECT_ID>.guoglestore_raw.raw_returns_claims` r\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c ON r.customer_id = c.customer_id\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p ON r.sku_id = p.sku_id\nJOIN `<PROJECT_ID>.guoglestore_raw.raw_suppliers` s ON p.supplier_id = s.supplier_id\nWHERE DATE_TRUNC(r.completed_date, MONTH) = '2026-08-01'\n  AND r.refund_status = 'completed'\n  AND r.return_reason = 'defective'\n  AND c.is_internal_test = FALSE\nGROUP BY s.supplier_id, s.supplier_name\nORDER BY completed_refund_supply_krw DESC, s.supplier_id",
+      "cited_policies": [
+        "policies/revenue-recognition-2026.md",
+        "metrics/net-recognized-revenue.md",
+        "tables/mart-retail-net-revenue-monthly.md"
+      ],
+      "excluded_policies": [
+        "policies/revenue-recognition-2025.md: 구 회계연도 주문월 소급 차감 기준 폐기 (2026년 반품완료월 completed_date 귀속 공식 정책으로 대체됨)",
+        "policies/q4-2026-promo-draft-memo.md: 커머스기획팀 작성 미승인 초안(draft/unverified)으로 재무 공식 회계 산정에서 제외"
+      ],
+      "structured_rows": [
+        {
+          "supplier_id": "SUP-OEM-01",
+          "supplier_name": "한빛정밀 OEM",
+          "defective_return_count": "12",
+          "completed_refund_supply_krw": "2649094"
+        }
+      ],
+      "trial": 3
+    }
+  ],
+  "holdout_summary": {
+    "v0": {
+      "k": 3,
+      "pass_at_1": 0.2222,
+      "pass_pow_k": 0.0,
+      "per_query": {
+        "H1": {
+          "passes": 2,
+          "trials": 3,
+          "pass_pow_k": false
+        },
+        "H2": {
+          "passes": 0,
+          "trials": 3,
+          "pass_pow_k": false
+        },
+        "H3": {
+          "passes": 0,
+          "trials": 3,
+          "pass_pow_k": false
+        }
+      }
+    },
+    "v3": {
+      "k": 3,
+      "pass_at_1": 0.6667,
+      "pass_pow_k": 0.6667,
+      "per_query": {
+        "H1": {
+          "passes": 3,
+          "trials": 3,
+          "pass_pow_k": true
+        },
+        "H2": {
+          "passes": 0,
+          "trials": 3,
+          "pass_pow_k": false
+        },
+        "H3": {
+          "passes": 3,
+          "trials": 3,
+          "pass_pow_k": true
+        }
+      }
+    }
+  }
+}

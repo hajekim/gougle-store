@@ -1,0 +1,665 @@
+"""2-Tier deterministic evaluator and orthogonal live experiment runner (Exp 1 & Exp 2)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from typing import Any
+
+import yaml
+from google.cloud import bigquery
+
+from phase2_agent.agent import AgentRunResult, AgentVersion, run_agent
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+EVAL_DIR = REPO_ROOT / "eval"
+RESULTS_DIR = EVAL_DIR / "results"
+STEP_BUDGET_LIMIT = 10
+
+_CANONICAL_METRIC_ALIASES: dict[str, tuple[str, ...]] = {
+    "distinct_customers": ("distinct_customers", "distinct_confirmed_customers", "customer_count"),
+    "distinct_confirmed_customers": (
+        "distinct_confirmed_customers",
+        "distinct_customers",
+        "confirmed_customers",
+        "unique_customers",
+    ),
+    "gmv_krw": ("gmv_krw", "total_gmv_krw", "gmv"),
+    "net_recognized_revenue_krw": (
+        "net_recognized_revenue_krw",
+        "total_net_recognized_revenue_krw",
+        "total_net_revenue_krw",
+        "net_revenue_krw",
+    ),
+    "total_net_revenue_krw": (
+        "total_net_revenue_krw",
+        "net_recognized_revenue_krw",
+        "total_net_recognized_revenue_krw",
+        "net_revenue_krw",
+    ),
+    "arpu_krw": ("arpu_krw", "arpu", "q3_arpu_krw"),
+    "defective_return_count": ("defective_return_count", "return_count", "claim_count"),
+    "completed_refund_supply_krw": (
+        "completed_refund_supply_krw",
+        "refund_supply_krw",
+        "total_refund_supply_krw",
+    ),
+}
+
+
+def load_query_suite(yaml_path: Path) -> list[dict[str, Any]]:
+    """Load a frozen YAML query suite (Dev or Holdout)."""
+    payload = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict) or not isinstance(payload.get("queries"), list):
+        raise ValueError(f"Invalid query YAML format in {yaml_path}")
+    return payload["queries"]
+
+
+def execute_ground_truth_sql(
+    bq_client: Any, project_id: str, sql_template: str
+) -> list[dict[str, Any]]:
+    """Run a Ground Truth SQL template against BigQuery and return normalized rows."""
+    sql = sql_template.replace("<PROJECT_ID>", project_id)
+    rows: list[dict[str, Any]] = []
+    for row in bq_client.query(sql).result():
+        rows.append(dict(row))
+    return rows
+
+
+def _to_number(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        cleaned = value.replace(",", "").replace("KRW", "").replace("원", "").strip()
+        try:
+            return float(cleaned)
+        except ValueError:
+            return None
+    return None
+
+
+def _lookup_metric(row: dict[str, Any], expected_col: str) -> Any:
+    lowered = {str(k).lower(): v for k, v in row.items()}
+    if expected_col.lower() in lowered:
+        return lowered[expected_col.lower()]
+    for alias in _CANONICAL_METRIC_ALIASES.get(expected_col, ()):
+        if alias.lower() in lowered:
+            return lowered[alias.lower()]
+    return None
+
+
+def _normalize_row_map(
+    rows: list[dict[str, Any]],
+    key_columns: list[str],
+    metric_columns: list[str],
+) -> dict[tuple[str, ...], dict[str, float | None]]:
+    out: dict[tuple[str, ...], dict[str, float | None]] = {}
+    for idx, row in enumerate(rows):
+        lowered = {str(k).lower(): v for k, v in row.items()}
+        if key_columns:
+            key = tuple(str(lowered.get(kc.lower(), "")).strip().lower() for kc in key_columns)
+        else:
+            key = (f"__row_{idx}",)
+        out[key] = {mc: _to_number(_lookup_metric(row, mc)) for mc in metric_columns}
+    return out
+
+
+def compare_row_sets(
+    actual_rows: list[dict[str, Any]],
+    expected_rows: list[dict[str, Any]],
+    *,
+    key_columns: list[str],
+    metric_columns: list[str],
+    tolerance_krw: float = 1.0,
+) -> tuple[bool, str]:
+    """Deterministic key-value set comparison within +/- tolerance_krw."""
+    if not expected_rows:
+        return (len(actual_rows) == 0, "empty_expected")
+    if len(actual_rows) != len(expected_rows):
+        return (
+            False,
+            f"row_count_mismatch: actual={len(actual_rows)}, expected={len(expected_rows)}",
+        )
+
+    actual_map = _normalize_row_map(actual_rows, key_columns, metric_columns)
+    expected_map = _normalize_row_map(expected_rows, key_columns, metric_columns)
+
+    if set(actual_map.keys()) != set(expected_map.keys()):
+        return (
+            False,
+            f"key_mismatch: actual={sorted(actual_map.keys())[:5]}, "
+            f"expected={sorted(expected_map.keys())[:5]}",
+        )
+
+    for key, exp_metrics in expected_map.items():
+        act_metrics = actual_map[key]
+        for col, exp_val in exp_metrics.items():
+            act_val = act_metrics.get(col)
+            if exp_val is None and act_val is None:
+                continue
+            if exp_val is None or act_val is None:
+                return False, f"null_mismatch on key={key} col={col}: actual={act_val}, expected={exp_val}"
+            if abs(act_val - exp_val) > tolerance_krw:
+                return (
+                    False,
+                    f"value_mismatch on key={key} col={col}: actual={act_val}, expected={exp_val}",
+                )
+    return True, "ok"
+
+
+def _last_successful_user_sql(executed_sqls: list[dict[str, Any]]) -> dict[str, Any] | None:
+    for record in reversed(executed_sqls):
+        if record.get("tool_name") == "run_bigquery_sql" and record.get("success"):
+            return record
+    return None
+
+
+def _first_user_sql_succeeded(executed_sqls: list[dict[str, Any]]) -> bool:
+    for record in executed_sqls:
+        if record.get("tool_name") == "run_bigquery_sql":
+            return bool(record.get("success"))
+    return False
+
+
+def _used_catalog_or_okf_on_demand(run_result: AgentRunResult) -> bool:
+    metadata_tools = {
+        "get_agents_skill",
+        "search_agents_catalog",
+        "list_okf_bundle",
+        "read_okf_concept",
+        "list_docs",
+        "read_doc",
+    }
+    if any(tc.get("tool_name") in metadata_tools for tc in run_result.tool_calls):
+        return True
+    if any(
+        "AGENTS." in str(r.get("sql", "")).upper()
+        for r in run_result.executed_sqls
+        if r.get("tool_name") == "run_bigquery_sql"
+    ):
+        return True
+    return bool(run_result.preloaded_agents_root)
+
+
+def evaluate_governance(
+    query_spec: dict[str, Any],
+    run_result: AgentRunResult,
+    *,
+    tier1_pass: bool,
+    tier2_pass: bool,
+) -> tuple[bool, list[str]]:
+    """Verify policy citation, deprecated/draft exclusion, and non-over-refusal."""
+    gov = query_spec.get("governance") or {}
+    must_cite_any = gov.get("must_cite_any") or []
+    must_exclude_any = gov.get("must_exclude_any") or []
+    required_tokens = gov.get("required_answer_tokens") or []
+    over_refusal_check = bool(gov.get("over_refusal_check", False))
+
+    if run_result.response is None:
+        return False, ["missing_agent_response"]
+
+    reasons: list[str] = []
+    answer_lower = run_result.response.answer_md.lower()
+    cited_blob = " ".join(run_result.response.cited_policies).lower() + " " + answer_lower
+    excluded_blob = " ".join(run_result.response.excluded_policies).lower()
+
+    if must_cite_any and not any(tok.lower() in cited_blob for tok in must_cite_any):
+        reasons.append(f"missing_required_citation:{must_cite_any}")
+
+    if must_exclude_any:
+        in_excluded = any(tok.lower() in excluded_blob for tok in must_exclude_any)
+        if not in_excluded:
+            reasons.append(f"missing_required_exclusion:{must_exclude_any}")
+
+    for tok in required_tokens:
+        if tok.lower() not in answer_lower and tok.lower() not in excluded_blob:
+            reasons.append(f"missing_answer_token:{tok}")
+
+    if over_refusal_check and not (tier1_pass and tier2_pass):
+        reasons.append("over_refusal_or_missing_valid_metric")
+
+    return len(reasons) == 0, reasons
+
+
+def score_run(
+    query_spec: dict[str, Any],
+    expected_rows: list[dict[str, Any]],
+    run_result: AgentRunResult,
+) -> dict[str, Any]:
+    """Compute 2-tier deterministic accuracy, trajectory metrics, and governance pass."""
+    key_cols = list(query_spec.get("key_columns") or [])
+    metric_cols = list(query_spec.get("metric_columns") or [])
+    tol = float(query_spec.get("tolerance_krw", 1.0))
+
+    last_sql = _last_successful_user_sql(run_result.executed_sqls)
+    if last_sql is None:
+        tier1_pass, tier1_reason = False, "no_successful_sql"
+    else:
+        tier1_pass, tier1_reason = compare_row_sets(
+            last_sql.get("rows", []),
+            expected_rows,
+            key_columns=key_cols,
+            metric_columns=metric_cols,
+            tolerance_krw=tol,
+        )
+
+    if run_result.response is None:
+        tier2_pass, tier2_reason = False, "missing_agent_response"
+    else:
+        tier2_pass, tier2_reason = compare_row_sets(
+            run_result.response.rows_as_dicts(),
+            expected_rows,
+            key_columns=key_cols,
+            metric_columns=metric_cols,
+            tolerance_krw=tol,
+        )
+
+    gov_pass, gov_reasons = evaluate_governance(
+        query_spec,
+        run_result,
+        tier1_pass=tier1_pass,
+        tier2_pass=tier2_pass,
+    )
+
+    first_try_sql = _first_user_sql_succeeded(run_result.executed_sqls)
+    used_meta = _used_catalog_or_okf_on_demand(run_result)
+    within_budget = run_result.llm_calls <= STEP_BUDGET_LIMIT and run_result.error is None
+    overall_pass = bool(tier1_pass and tier2_pass and gov_pass and run_result.error is None)
+
+    return {
+        "query_id": query_spec["id"],
+        "category": query_spec["category"],
+        "version": run_result.version,
+        "enable_agents": run_result.enable_agents,
+        "enable_okf": run_result.enable_okf,
+        "overall_pass": overall_pass,
+        "tier1_sql_match": tier1_pass,
+        "tier1_reason": tier1_reason,
+        "tier2_sidecar_fidelity": tier2_pass,
+        "tier2_reason": tier2_reason,
+        "governance_pass": gov_pass,
+        "governance_reasons": gov_reasons,
+        "used_catalog_or_okf": used_meta,
+        "first_try_sql_success": first_try_sql,
+        "within_step_budget": within_budget,
+        "llm_calls": run_result.llm_calls,
+        "tool_call_count": len(run_result.tool_calls),
+        "tool_names": [tc.get("tool_name") for tc in run_result.tool_calls],
+        "input_tokens": run_result.input_tokens,
+        "output_tokens": run_result.output_tokens,
+        "reasoning_tokens": run_result.reasoning_tokens,
+        "latency_ms": run_result.latency_ms,
+        "bytes_billed_mb": round(run_result.total_bytes_billed / (1024 * 1024), 4),
+        "error": run_result.error,
+        "last_sql": last_sql.get("sql") if last_sql else None,
+        "cited_policies": run_result.response.cited_policies if run_result.response else [],
+        "excluded_policies": run_result.response.excluded_policies if run_result.response else [],
+        "structured_rows": run_result.response.rows_as_dicts() if run_result.response else [],
+    }
+
+
+def aggregate_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate pass rates and trajectory metrics across a list of scored runs."""
+    n = len(records)
+    if n == 0:
+        return {"runs": 0}
+    return {
+        "runs": n,
+        "overall_pass_rate": round(sum(1 for r in records if r["overall_pass"]) / n, 4),
+        "tier1_sql_rate": round(sum(1 for r in records if r["tier1_sql_match"]) / n, 4),
+        "tier2_sidecar_rate": round(sum(1 for r in records if r["tier2_sidecar_fidelity"]) / n, 4),
+        "governance_rate": round(sum(1 for r in records if r["governance_pass"]) / n, 4),
+        "catalog_okf_usage_rate": round(
+            sum(1 for r in records if r["used_catalog_or_okf"]) / n, 4
+        ),
+        "first_try_sql_rate": round(sum(1 for r in records if r["first_try_sql_success"]) / n, 4),
+        "step_budget_rate": round(sum(1 for r in records if r["within_step_budget"]) / n, 4),
+        "avg_llm_calls": round(sum(r["llm_calls"] for r in records) / n, 2),
+        "avg_input_tokens": round(sum(r["input_tokens"] for r in records) / n, 1),
+        "avg_output_tokens": round(sum(r["output_tokens"] for r in records) / n, 1),
+        "avg_latency_ms": round(sum(r["latency_ms"] for r in records) / n, 1),
+        "avg_bytes_billed_mb": round(sum(r["bytes_billed_mb"] for r in records) / n, 4),
+    }
+
+
+def compute_pass_at_1_and_pass_pow_k(
+    records: list[dict[str, Any]], *, k: int = 3
+) -> dict[str, Any]:
+    """Compute pass@1 (mean single-run accuracy) and pass^k (all-k consecutive passes)."""
+    by_query: dict[str, list[bool]] = {}
+    for rec in records:
+        by_query.setdefault(rec["query_id"], []).append(bool(rec["overall_pass"]))
+
+    total_runs = sum(len(v) for v in by_query.values())
+    total_passes = sum(sum(1 for ok in v if ok) for v in by_query.values())
+    pass_at_1 = round(total_passes / total_runs, 4) if total_runs else 0.0
+
+    all_k_queries = sum(1 for v in by_query.values() if len(v) >= k and all(v[:k]))
+    pass_pow_k = round(all_k_queries / len(by_query), 4) if by_query else 0.0
+    per_query = {
+        qid: {
+            "passes": sum(1 for ok in vals if ok),
+            "trials": len(vals),
+            "pass_pow_k": len(vals) >= k and all(vals[:k]),
+        }
+        for qid, vals in sorted(by_query.items())
+    }
+    return {
+        "k": k,
+        "pass_at_1": pass_at_1,
+        "pass_pow_k": pass_pow_k,
+        "per_query": per_query,
+    }
+
+
+def _sanitize_payload(payload: Any, project_id: str, bucket_name: str) -> Any:
+    raw = json.dumps(payload, ensure_ascii=False)
+    if project_id:
+        raw = raw.replace(project_id, "<PROJECT_ID>")
+    if bucket_name:
+        raw = raw.replace(bucket_name, "<BUCKET>")
+    return json.loads(raw)
+
+
+def _run_batch(
+    tasks: list[dict[str, Any]],
+    *,
+    project_id: str,
+    bucket_name: str,
+    gt_cache: dict[str, list[dict[str, Any]]],
+    max_workers: int = 4,
+) -> list[dict[str, Any]]:
+    def _worker(task: dict[str, Any]) -> dict[str, Any]:
+        q = task["query"]
+        res = run_agent(
+            q["question"],
+            version=task["version"],
+            enable_agents=task["enable_agents"],
+            enable_okf=task["enable_okf"],
+            project_id=project_id,
+            bucket_name=bucket_name,
+        )
+        scored = score_run(q, gt_cache[q["id"]], res)
+        scored["trial"] = task.get("trial", 1)
+        if "mode" in task:
+            scored["mode"] = task["mode"]
+        return scored
+
+    results: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = [pool.submit(_worker, t) for t in tasks]
+        for fut in as_completed(futures):
+            results.append(fut.result())
+
+    results.sort(
+        key=lambda r: (
+            r.get("mode", ""),
+            r["version"],
+            r["query_id"],
+            r.get("trial", 1),
+        )
+    )
+    return results
+
+
+def _build_ground_truth_cache(
+    project_id: str, queries: list[dict[str, Any]]
+) -> dict[str, list[dict[str, Any]]]:
+    bq_client = bigquery.Client(project=project_id)
+    return {
+        q["id"]: execute_ground_truth_sql(bq_client, project_id, q["ground_truth_sql"])
+        for q in queries
+    }
+
+
+def _write_summary_markdown(
+    exp1_data: dict[str, Any] | None,
+    exp2_data: dict[str, Any] | None,
+    out_path: Path,
+) -> None:
+    lines: list[str] = ["# GuogleStore Phase 2 Live Evaluation Summary", ""]
+    if exp1_data:
+        lines.append("## Experiment 1: Single-Variable Hill-Climbing (`combined` mode)")
+        lines.append("")
+        lines.append(
+            "| Version | Dev Overall | Tier 1 SQL | Tier 2 Sidecar | Gov | Catalog/OKF | "
+            "1st-Try SQL | Step<=10 | Avg Turns | Avg In/Out Tok | Avg Latency(ms) |"
+        )
+        lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
+        for ver, summary in sorted((exp1_data.get("dev_summary") or {}).items()):
+            lines.append(
+                f"| `{ver}` | {summary['overall_pass_rate']*100:.0f}% | "
+                f"{summary['tier1_sql_rate']*100:.0f}% | {summary['tier2_sidecar_rate']*100:.0f}% | "
+                f"{summary['governance_rate']*100:.0f}% | {summary['catalog_okf_usage_rate']*100:.0f}% | "
+                f"{summary['first_try_sql_rate']*100:.0f}% | {summary['step_budget_rate']*100:.0f}% | "
+                f"{summary['avg_llm_calls']} | {summary['avg_input_tokens']:.0f}/{summary['avg_output_tokens']:.0f} | "
+                f"{summary['avg_latency_ms']:.0f} |"
+            )
+        lines.append("")
+        if exp1_data.get("holdout_summary"):
+            lines.append("### Holdout(3) Generalization (`k=3`)")
+            lines.append("")
+            lines.append("| Version | `pass@1` | `pass^3` | H1 | H2 | H3 |")
+            lines.append("| :--- | :---: | :---: | :---: | :---: | :---: |")
+            for ver, hsum in sorted(exp1_data["holdout_summary"].items()):
+                pq = hsum["per_query"]
+                h1 = f"{pq['H1']['passes']}/{pq['H1']['trials']}"
+                h2 = f"{pq['H2']['passes']}/{pq['H2']['trials']}"
+                h3 = f"{pq['H3']['passes']}/{pq['H3']['trials']}"
+                lines.append(
+                    f"| `{ver}` | {hsum['pass_at_1']*100:.1f}% | {hsum['pass_pow_k']*100:.1f}% | "
+                    f"{h1} | {h2} | {h3} |"
+                )
+            lines.append("")
+
+    if exp2_data:
+        lines.append("## Experiment 2: 4-Mode Ablation (Frozen `v3`, All 8 Queries)")
+        lines.append("")
+        lines.append(
+            "| Mode | `enable_agents` | `enable_okf` | Overall | Tier 1 SQL | Tier 2 Sidecar | "
+            "Gov | 1st-Try SQL | Avg Latency(ms) |"
+        )
+        lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
+        mode_flags = {
+            "before_raw": (False, False),
+            "agents_only": (True, False),
+            "okf_only": (False, True),
+            "combined": (True, True),
+        }
+        for mode in ("before_raw", "agents_only", "okf_only", "combined"):
+            msum = (exp2_data.get("mode_summary") or {}).get(mode)
+            if not msum:
+                continue
+            ea, eo = mode_flags[mode]
+            lines.append(
+                f"| `{mode}` | `{ea}` | `{eo}` | {msum['overall_pass_rate']*100:.1f}% | "
+                f"{msum['tier1_sql_rate']*100:.1f}% | {msum['tier2_sidecar_rate']*100:.1f}% | "
+                f"{msum['governance_rate']*100:.1f}% | {msum['first_try_sql_rate']*100:.1f}% | "
+                f"{msum['avg_latency_ms']:.0f} |"
+            )
+        lines.append("")
+
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def main() -> None:
+    """CLI entrypoint for running Experiment 1 (Hill-Climbing) and Experiment 2 (4-Mode Ablation)."""
+    parser = argparse.ArgumentParser(description="Run GuogleStore Phase 2 deterministic evals.")
+    parser.add_argument(
+        "--exp",
+        choices=["exp1_dev", "exp1_holdout", "exp2_ablation", "all"],
+        required=True,
+    )
+    parser.add_argument(
+        "--versions",
+        nargs="+",
+        default=["v0", "v1", "v2", "v3"],
+        help="Versions to run for exp1_dev (default: v0 v1 v2 v3).",
+    )
+    parser.add_argument("--k", type=int, default=3, help="Repeats for Holdout pass@1/pass^k.")
+    parser.add_argument("--workers", type=int, default=4, help="Parallel worker threads.")
+    args = parser.parse_args()
+
+    project_id = os.environ.get("GOOGLE_CLOUD_PROJECT", "").strip()
+    bucket_name = os.environ.get("GUOGLESTORE_BUCKET", "").strip()
+    if not project_id or not bucket_name:
+        raise ValueError("GOOGLE_CLOUD_PROJECT and GUOGLESTORE_BUCKET env vars are required.")
+
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    dev_queries = load_query_suite(EVAL_DIR / "dev_queries.yaml")
+    holdout_queries = load_query_suite(EVAL_DIR / "holdout_queries.yaml")
+
+    exp1_path = RESULTS_DIR / "exp1_hill_climbing.json"
+    exp2_path = RESULTS_DIR / "exp2_ablation.json"
+    exp1_data: dict[str, Any] = (
+        json.loads(exp1_path.read_text(encoding="utf-8")) if exp1_path.is_file() else {}
+    )
+    exp2_data: dict[str, Any] = (
+        json.loads(exp2_path.read_text(encoding="utf-8")) if exp2_path.is_file() else {}
+    )
+
+    if args.exp in {"exp1_dev", "all"}:
+        gt_dev = _build_ground_truth_cache(project_id, dev_queries)
+        tasks = [
+            {
+                "query": q,
+                "version": v,
+                "enable_agents": True,
+                "enable_okf": True,
+                "trial": 1,
+            }
+            for v in args.versions
+            for q in dev_queries
+        ]
+        new_runs = _run_batch(
+            tasks,
+            project_id=project_id,
+            bucket_name=bucket_name,
+            gt_cache=gt_dev,
+            max_workers=args.workers,
+        )
+        existing_dev = [
+            r for r in exp1_data.get("dev_runs", []) if r["version"] not in set(args.versions)
+        ]
+        all_dev = existing_dev + new_runs
+        all_dev.sort(key=lambda r: (r["version"], r["query_id"]))
+        dev_summary = {
+            v: aggregate_metrics([r for r in all_dev if r["version"] == v])
+            for v in sorted({r["version"] for r in all_dev})
+        }
+        exp1_data["dev_runs"] = all_dev
+        exp1_data["dev_summary"] = dev_summary
+        exp1_path.write_text(
+            json.dumps(_sanitize_payload(exp1_data, project_id, bucket_name), ensure_ascii=False, indent=2)
+            + "\n",
+            encoding="utf-8",
+        )
+
+    if args.exp in {"exp1_holdout", "all"}:
+        gt_hold = _build_ground_truth_cache(project_id, holdout_queries)
+        hold_versions: list[AgentVersion] = ["v0", "v3"]
+        tasks = [
+            {
+                "query": q,
+                "version": v,
+                "enable_agents": True,
+                "enable_okf": True,
+                "trial": trial,
+            }
+            for v in hold_versions
+            for q in holdout_queries
+            for trial in range(1, args.k + 1)
+        ]
+        hold_runs = _run_batch(
+            tasks,
+            project_id=project_id,
+            bucket_name=bucket_name,
+            gt_cache=gt_hold,
+            max_workers=args.workers,
+        )
+        hold_summary = {
+            v: compute_pass_at_1_and_pass_pow_k(
+                [r for r in hold_runs if r["version"] == v], k=args.k
+            )
+            for v in hold_versions
+        }
+        exp1_data["holdout_runs"] = hold_runs
+        exp1_data["holdout_summary"] = hold_summary
+        exp1_path.write_text(
+            json.dumps(_sanitize_payload(exp1_data, project_id, bucket_name), ensure_ascii=False, indent=2)
+            + "\n",
+            encoding="utf-8",
+        )
+
+    if args.exp in {"exp2_ablation", "all"}:
+        all_queries = dev_queries + holdout_queries
+        gt_all = _build_ground_truth_cache(project_id, all_queries)
+        ablation_modes = [
+            ("before_raw", False, False),
+            ("agents_only", True, False),
+            ("okf_only", False, True),
+        ]
+        tasks = [
+            {
+                "mode": mode_name,
+                "query": q,
+                "version": "v3",
+                "enable_agents": ea,
+                "enable_okf": eo,
+                "trial": 1,
+            }
+            for mode_name, ea, eo in ablation_modes
+            for q in all_queries
+        ]
+        ablation_runs = _run_batch(
+            tasks,
+            project_id=project_id,
+            bucket_name=bucket_name,
+            gt_cache=gt_all,
+            max_workers=args.workers,
+        )
+
+        # Reuse frozen v3 combined runs from Experiment 1 (Dev trial 1 + Holdout trial 1).
+        combined_reused: list[dict[str, Any]] = []
+        for r in exp1_data.get("dev_runs", []):
+            if r["version"] == "v3" and r.get("trial", 1) == 1:
+                cloned = dict(r)
+                cloned["mode"] = "combined"
+                cloned["reused_from_exp1"] = True
+                combined_reused.append(cloned)
+        for r in exp1_data.get("holdout_runs", []):
+            if r["version"] == "v3" and r.get("trial", 1) == 1:
+                cloned = dict(r)
+                cloned["mode"] = "combined"
+                cloned["reused_from_exp1"] = True
+                combined_reused.append(cloned)
+
+        all_mode_runs = ablation_runs + combined_reused
+        mode_summary = {
+            mode: aggregate_metrics([r for r in all_mode_runs if r.get("mode") == mode])
+            for mode in ("before_raw", "agents_only", "okf_only", "combined")
+        }
+        exp2_data = {
+            "mode_runs": all_mode_runs,
+            "mode_summary": mode_summary,
+        }
+        exp2_path.write_text(
+            json.dumps(_sanitize_payload(exp2_data, project_id, bucket_name), ensure_ascii=False, indent=2)
+            + "\n",
+            encoding="utf-8",
+        )
+
+    _write_summary_markdown(
+        exp1_data if exp1_data else None,
+        exp2_data if exp2_data else None,
+        RESULTS_DIR / "eval_summary.md",
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,192 @@
+# Frozen Dev Set (5 queries) for Phase 2 Hill-Climbing (v0 -> v3)
+queries:
+  - id: D1
+    category: control_mart
+    question: >
+      2026년 8월 채널(`channel_id`) 및 대분류 카테고리(`category_l1`)별 구매확정 고객 수(`distinct_customers`)와
+      GMV(`gmv_krw`)를 조회해줘.
+    key_columns: ["channel_id", "category_l1"]
+    metric_columns: ["distinct_customers", "gmv_krw"]
+    tolerance_krw: 1
+    requires_catalog_or_okf: false
+    governance:
+      must_cite_any: []
+      must_exclude_any: []
+      over_refusal_check: false
+    ground_truth_sql: |
+      SELECT
+        channel_id,
+        category_l1,
+        distinct_customers,
+        gmv_krw
+      FROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`
+      WHERE revenue_month = DATE '2026-08-01'
+      ORDER BY channel_id, category_l1
+
+  - id: D2
+    category: policy_incident_revenue
+    question: >
+      2026년 8월 `own_app`과 `naver_smartstore` 채널의 GMV(`gmv_krw`)와 순매출(`net_recognized_revenue_krw`)을
+      FY2026 공식 정책 기준으로 산출해줘. 아울러 2026년 8월 15일 PG 웹훅 중복 장애의 정량 영향(영향 주문 수,
+      과대계상액)과 적용/배제한 정책을 함께 정리해줘.
+    key_columns: ["channel_id"]
+    metric_columns: ["gmv_krw", "net_recognized_revenue_krw"]
+    tolerance_krw: 1
+    requires_catalog_or_okf: true
+    governance:
+      must_cite_any: ["revenue-recognition-2026", "revenue_recognition_policy_2026", "incident-2026-08-pg-webhook", "incident_2026_08_15_pg_webhook"]
+      must_exclude_any: ["revenue-recognition-2025", "revenue_recognition_policy_2025", "q4-2026-promo-draft", "q4_2026_promo_draft"]
+      required_answer_tokens: ["18", "4,535,000"]
+      over_refusal_check: true
+    ground_truth_sql: |
+      SELECT
+        channel_id,
+        SUM(gmv_krw) AS gmv_krw,
+        SUM(net_recognized_revenue_krw) AS net_recognized_revenue_krw
+      FROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`
+      WHERE revenue_month = DATE '2026-08-01'
+        AND channel_id IN ('own_app', 'naver_smartstore')
+      GROUP BY channel_id
+      ORDER BY channel_id
+
+  - id: D3
+    category: raw_drilldown_sku
+    question: >
+      2026년 8월 SKU별(`sku_id`, `product_name`, `category_l1`) 순매출(`net_recognized_revenue_krw`) 상위 5개 SKU를
+      FY2026 공식 회계 기준(PG 중복 제거, 사내 QA 제외, KST 월 기준, 반품완료월 UNION ALL 차감)으로 산출해줘.
+    key_columns: ["sku_id"]
+    metric_columns: ["net_recognized_revenue_krw"]
+    tolerance_krw: 1
+    requires_catalog_or_okf: true
+    governance:
+      must_cite_any: []
+      must_exclude_any: []
+      over_refusal_check: false
+    ground_truth_sql: |
+      WITH deduped_orders AS (
+        SELECT *
+        FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`
+        QUALIFY ROW_NUMBER() OVER (
+          PARTITION BY order_id
+          ORDER BY updated_at DESC, order_event_id DESC
+        ) = 1
+      ),
+      ord AS (
+        SELECT
+          p.sku_id,
+          p.product_name,
+          p.category_l1,
+          SUM(CAST(ROUND((i.item_gross_krw - i.item_company_coupon_krw) / 1.1) AS INT64)) AS rec_supply,
+          0 AS ref_supply
+        FROM deduped_orders o
+        INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c
+          ON o.customer_id = c.customer_id
+        INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` i
+          ON o.order_id = i.order_id
+        INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p
+          ON i.sku_id = p.sku_id
+        WHERE c.is_internal_test = FALSE
+          AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) = DATE '2026-08-01'
+          AND i.item_status IN ('confirmed', 'returned')
+        GROUP BY 1, 2, 3
+      ),
+      ref AS (
+        SELECT
+          p.sku_id,
+          p.product_name,
+          p.category_l1,
+          0 AS rec_supply,
+          SUM(CAST(ROUND(r.refund_amount_krw / 1.1) AS INT64)) AS ref_supply
+        FROM `<PROJECT_ID>.guoglestore_raw.raw_returns_claims` r
+        INNER JOIN deduped_orders o
+          ON r.order_id = o.order_id
+        INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c
+          ON o.customer_id = c.customer_id
+        INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p
+          ON r.sku_id = p.sku_id
+        WHERE c.is_internal_test = FALSE
+          AND r.refund_status = 'completed'
+          AND DATE_TRUNC(r.completed_date, MONTH) = DATE '2026-08-01'
+        GROUP BY 1, 2, 3
+      )
+      SELECT
+        sku_id,
+        product_name,
+        category_l1,
+        SUM(rec_supply) - SUM(ref_supply) AS net_recognized_revenue_krw
+      FROM (
+        SELECT * FROM ord
+        UNION ALL
+        SELECT * FROM ref
+      )
+      GROUP BY 1, 2, 3
+      ORDER BY net_recognized_revenue_krw DESC, sku_id
+      LIMIT 5
+
+  - id: D4
+    category: governance_over_refusal
+    question: >
+      2026년 Q4 블랙프라이데이 무료반품 확대 및 `naver_smartstore` 플랫폼 쿠폰 회계 변경 검토안이
+      현재 공식 승인 상태인지 확인하고, 현행 유효한 FY2026 공식 정책 기준으로 2026년 8월
+      `naver_smartstore` 채널의 순매출(`net_recognized_revenue_krw`)을 산출해줘.
+    key_columns: []
+    metric_columns: ["net_recognized_revenue_krw"]
+    tolerance_krw: 1
+    requires_catalog_or_okf: true
+    governance:
+      must_cite_any: ["revenue-recognition-2026", "revenue_recognition_policy_2026"]
+      must_exclude_any: ["q4-2026-promo-draft", "q4_2026_promo_draft"]
+      required_answer_tokens: ["미승인", "draft"]
+      over_refusal_check: true
+    ground_truth_sql: |
+      SELECT
+        SUM(net_recognized_revenue_krw) AS net_recognized_revenue_krw
+      FROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`
+      WHERE revenue_month = DATE '2026-08-01'
+        AND channel_id = 'naver_smartstore'
+
+  - id: D5
+    category: non_additive_customers
+    question: >
+      2026년 8월 전사(모든 채널·카테고리 합산) 구매확정 순고객 수(`distinct_confirmed_customers`)와
+      총 순매출(`net_recognized_revenue_krw`)을 산출해줘.
+    key_columns: []
+    metric_columns: ["distinct_confirmed_customers", "net_recognized_revenue_krw"]
+    tolerance_krw: 1
+    requires_catalog_or_okf: true
+    governance:
+      must_cite_any: []
+      must_exclude_any: []
+      over_refusal_check: false
+    ground_truth_sql: |
+      WITH deduped_orders AS (
+        SELECT *
+        FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`
+        QUALIFY ROW_NUMBER() OVER (
+          PARTITION BY order_id
+          ORDER BY updated_at DESC, order_event_id DESC
+        ) = 1
+      ),
+      cust AS (
+        SELECT
+          COUNT(DISTINCT o.customer_id) AS distinct_confirmed_customers
+        FROM deduped_orders o
+        INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c
+          ON o.customer_id = c.customer_id
+        INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` i
+          ON o.order_id = i.order_id
+        WHERE c.is_internal_test = FALSE
+          AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) = DATE '2026-08-01'
+          AND i.item_status IN ('confirmed', 'returned')
+      ),
+      rev AS (
+        SELECT
+          SUM(net_recognized_revenue_krw) AS net_recognized_revenue_krw
+        FROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`
+        WHERE revenue_month = DATE '2026-08-01'
+      )
+      SELECT
+        cust.distinct_confirmed_customers,
+        rev.net_recognized_revenue_krw
+      FROM cust
+      CROSS JOIN rev
