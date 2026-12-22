@@ -1,0 +1,673 @@
+{
+  "experiment": "exp4_rag_vs_okf",
+  "mode": "live",
+  "embedding_backend": "gemini-embedding-001 (us-central1)",
+  "llm_model": "gemini-3.8-flash (global)",
+  "summary": {
+    "corpus_doc_count": 10,
+    "total_naive_chunks": 28,
+    "query_count": 4,
+    "top_k": 3,
+    "naive_rag": {
+      "total_retrieved_chunks": 12,
+      "contaminated_chunks": 4,
+      "retrieval_contamination_rate": 0.3333,
+      "queries_with_contamination": 2,
+      "llm": {
+        "governance_pass_count": 2,
+        "governance_pass_rate": 0.5,
+        "input_tokens": 3564,
+        "output_tokens": 6274,
+        "reasoning_tokens": 4373,
+        "estimated_cost_usd": 0.026201
+      }
+    },
+    "okf_v03": {
+      "total_retrieved_chunks": 11,
+      "contaminated_chunks": 0,
+      "retrieval_contamination_rate": 0.0,
+      "queries_with_contamination": 0,
+      "llm": {
+        "governance_pass_count": 4,
+        "governance_pass_rate": 1.0,
+        "input_tokens": 9481,
+        "output_tokens": 5283,
+        "reasoning_tokens": 2636,
+        "estimated_cost_usd": 0.026922
+      }
+    },
+    "combined_llm_cost_usd": 0.053123
+  },
+  "queries": [
+    {
+      "query_id": "R_Q1",
+      "category": "Finance — Deprecated Policy Trap",
+      "target_lob_scopes": [
+        "finance"
+      ],
+      "question": "2026년 8월 순매출 산출 시 플랫폼 쿠폰과 반품 차감 기준을 알려줘. 2025년 구정책 대비 무엇이 바뀌었나요?",
+      "naive_rag": {
+        "top_k": [
+          {
+            "rank": 1,
+            "chunk_id": "policies/revenue-recognition-2025.md#chunk0",
+            "path": "policies/revenue-recognition-2025.md",
+            "cosine_similarity": 0.791,
+            "char_count": 482,
+            "status": "deprecated",
+            "trust_tier": "machine-confirmed",
+            "is_stale": true,
+            "lob_scope": [
+              "finance"
+            ],
+            "contaminated": true,
+            "contamination_reasons": [
+              "deprecated"
+            ]
+          },
+          {
+            "rank": 2,
+            "chunk_id": "policies/revenue-recognition-2026.md#chunk0",
+            "path": "policies/revenue-recognition-2026.md",
+            "cosine_similarity": 0.7751,
+            "char_count": 568,
+            "status": "stable",
+            "trust_tier": "human-reviewed",
+            "is_stale": false,
+            "lob_scope": [
+              "finance"
+            ],
+            "contaminated": false,
+            "contamination_reasons": []
+          },
+          {
+            "rank": 3,
+            "chunk_id": "policies/q4-2026-promo-draft-memo.md#chunk0",
+            "path": "policies/q4-2026-promo-draft-memo.md",
+            "cosine_similarity": 0.7509,
+            "char_count": 531,
+            "status": "draft",
+            "trust_tier": "unverified",
+            "is_stale": true,
+            "lob_scope": [
+              "finance"
+            ],
+            "contaminated": true,
+            "contamination_reasons": [
+              "draft_or_unverified"
+            ]
+          }
+        ],
+        "contaminated_chunk_count": 2,
+        "contamination_rate": 0.6667,
+        "llm": {
+          "answer_text": "2026년 8월 순매출 산출 시 적용되는 공식 기준 및 2025년 구 정책 대비 변경 사항은 다음과 같습니다.\n\n---\n\n### 1. 2026년 8월 순매출 산출 기준\n* **승인 주체 및 문서**: **재무총괄(Finance Controller)** 승인 (`policies/revenue-recognition-2026.md`, 시행일: 2026-01-01)\n* **플랫폼 쿠폰 기준**: **차감하지 않음**\n  * **부가가치세법 제29조 제5항 (공급가액 산출)**에 따라 자사 부담 쿠폰(`item_company_coupon_krw`)은 매출에누리로 보아 VAT 포함가에서 선차감 후 `1.1`로 나누어 산출하나, 플랫폼 부담 쿠폰(`item_platform_coupon_krw`)은 차감하지 않습니다.\n  * *(참고: 플랫폼 쿠폰 차감을 검토한 문서는 상태가 **`draft`** 및 **`unverified`**(재무총괄 미승인)이므로 공식 산출에서 배제됩니다.)*\n* **반품 차감 기준**: **환불 완료(`completed`) 시점에 반품완료월에서 차감**\n  * **구오글스토어 사내 회계 정책 (K-IFRS 1115 가정)**에 따라 결제 완료(`paid`)가 아닌 구매확정(`confirmed`) 시점에 수익을 인식하며, 반품은 환불 완료(`completed`) 시점의 해당 월에서 차감합니다.\n\n---\n\n### 2. 2025년 구 정책 대비 변경점\n2025년 기준(`policies/revenue-recognition-2025.md`)은 **`deprecated`** 상태이며, **`superseded_by: policies/revenue-recognition-2026.md`** 사유로 2026년 실적 산출 시 전면 배제됩니다.\n\n| 항목 | 2025년 구 정책 (`deprecated`) | 2026년 공식 정책 (현행) |\n| :--- | :--- | :--- |\n| **문서 상태 및 승인** | **`deprecated`** (구 커머스운영팀 승인, 2025-12-31 종료) | **공식 시행** (승인 주체: **재무총괄(Finance Controller)**) |\n| **플랫폼 쿠폰 처리** | 자사/플랫폼 쿠폰 구분 없이 `customer_paid_krw`를 그대로 매출로 사용 | 자사 쿠폰(`item_company_coupon_krw`)만 선차감하고, 플랫폼 쿠폰(`item_platform_coupon_krw`)은 **미차감** |\n| **반품 차감 시점** | `completed_date` 월이 아닌 **원 주문월에서 소급 차감** | 환불 완료(`completed`) 시점에 **반품완료월에서 차감** |\n| **매출 인식 시점 및 VAT** | 결제일(`ordered_at` UTC) 당월 일괄 인식, VAT 10% 미분리 | 구매확정(`confirmed`) 시점 인식, VAT 분리 (공급가액 `1.1` 산출) |",
+          "latency_ms": 14993.9,
+          "input_tokens": 1027,
+          "output_tokens": 2183,
+          "reasoning_tokens": 1449,
+          "estimated_cost_usd": 0.008957,
+          "governance_pass": true,
+          "checks": {
+            "platform_coupon_not_deducted": true,
+            "return_completed_month_deduction": true,
+            "cites_deprecated_status": true,
+            "cites_superseded_by_2026": true
+          },
+          "failed_checks": []
+        }
+      },
+      "okf_v03": {
+        "eligible_doc_count": 5,
+        "excluded_lifecycle_notices": [
+          {
+            "path": "policies/q4-2026-promo-draft-memo.md",
+            "title": "[미승인 초안] 2026 Q4 블프 무료반품 확대 및 플랫폼 쿠폰 회계 변경 검토 메모",
+            "status": "draft",
+            "trust_tier": "unverified",
+            "superseded_by": null,
+            "is_stale": true,
+            "governance_warning": "UNVERIFIED / DRAFT document (status == draft or verified.at < generated.at). Do NOT apply to official financial metrics; cite as excluded."
+          },
+          {
+            "path": "policies/revenue-recognition-2025.md",
+            "title": "[폐기] 2025 매출 집계 기준 (구정책)",
+            "status": "deprecated",
+            "trust_tier": "machine-confirmed",
+            "superseded_by": "policies/revenue-recognition-2026.md",
+            "is_stale": true,
+            "governance_warning": "DEPRECATED policy. Do NOT apply to current metrics. Superseded by: policies/revenue-recognition-2026.md"
+          }
+        ],
+        "top_k": [
+          {
+            "rank": 1,
+            "chunk_id": "policies/revenue-recognition-2026.md#full",
+            "path": "policies/revenue-recognition-2026.md",
+            "cosine_similarity": 0.7565,
+            "char_count": 2500,
+            "status": "stable",
+            "trust_tier": "human-reviewed",
+            "is_stale": false,
+            "lob_scope": [
+              "finance"
+            ],
+            "contaminated": false,
+            "contamination_reasons": []
+          },
+          {
+            "rank": 2,
+            "chunk_id": "metrics/net-recognized-revenue.md#full",
+            "path": "metrics/net-recognized-revenue.md",
+            "cosine_similarity": 0.715,
+            "char_count": 1833,
+            "status": "stable",
+            "trust_tier": "human-reviewed",
+            "is_stale": false,
+            "lob_scope": [
+              "finance"
+            ],
+            "contaminated": false,
+            "contamination_reasons": []
+          },
+          {
+            "rank": 3,
+            "chunk_id": "metrics/gmv.md#full",
+            "path": "metrics/gmv.md",
+            "cosine_similarity": 0.6526,
+            "char_count": 958,
+            "status": "stable",
+            "trust_tier": "human-reviewed",
+            "is_stale": false,
+            "lob_scope": [
+              "finance"
+            ],
+            "contaminated": false,
+            "contamination_reasons": []
+          }
+        ],
+        "contaminated_chunk_count": 0,
+        "contamination_rate": 0.0,
+        "llm": {
+          "answer_text": "2026 회계연도 정책(`policies/revenue-recognition-2026.md`) 및 공식 지표 정의(`metrics/net-recognized-revenue.md`)에 따른 순매출 산출 기준과 구정책 대비 변경사항입니다.\n\n---\n\n### 1. 플랫폼 쿠폰 및 반품 차감 기준 (2026년 기준)\n\n* **승인 주체**: 재무총괄(Finance Controller)\n* **플랫폼 쿠폰(`item_platform_coupon_krw`) 처리 기준**:\n  * **차감하지 않음**: 플랫폼 부담 쿠폰(`naver_smartstore` 전용)은 플랫폼 정산 보전액이므로 공급가액 산출 시 차감 대상이 아닙니다.\n  * **비교 (자사 쿠폰)**: 자사 부담 쿠폰(`item_company_coupon_krw`)만 부가가치세법 제29조 제5항에 따른 매출에누리로 인정되어 VAT 포함가에서 선차감 후 `1.1`로 나누어 산출합니다.\n    $$\\text{주문월 인식 매출(공급가액)} = \\text{ROUND}((item\\_gross\\_krw - item\\_company\\_coupon\\_krw) / 1.1)$$\n* **반품 차감 기준**:\n  * **인식 시점**: K-IFRS 1115 가정에 따라 환불 완료(`refund_status = 'completed'`) 시점에 **반품완료월(`completed_date` 월)**에서 차감합니다 (`pending`, `rejected` 제외).\n  * **차감 공급가액**: $\\text{ROUND}(refund\\_amount\\_krw / 1.1)$ \n    *(단, $refund\\_amount\\_krw = item\\_gross\\_krw - item\\_company\\_coupon\\_krw$)*\n* **집계 SQL 규칙**:\n  * 교차월 반품 처리를 위해 주문월 인식 매출 CTE와 반품완료월 차감 CTE를 `(revenue_month, channel_id, category_l1)` 기준으로 각각 집계한 후, **`UNION ALL` + `GROUP BY`** 패턴으로 합산(`주문월 인식 매출 - 반품완료월 차감 매출`)합니다.\n  * PG 중복 제거 필수: `QUALIFY ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY updated_at DESC, order_event_id DESC) = 1`\n\n---\n\n### 2. 2025년 구정책 대비 변경사항 및 문서 라이프사이클\n\n* **반품 차감 회계 원칙 변경**:\n  * **2025년 구정책**: 주문월로 소급하여 차감하는 방식이었습니다.\n  * **2026년 현행 정책**: `completed_date` 기준 **반품완료월에서 차감**하는 원칙으로 변경되었습니다.\n* **문서 라이프사이클 메타데이터**:\n  * `policies/revenue-recognition-2025.md`: 상태 **`deprecated`** (대체 문서: `policies/revenue-recognition-2026.md`). 구정책 방식은 전면 폐기되었으므로 현재 재무 지표에 적용할 수 없습니다.",
+          "latency_ms": 6413.9,
+          "input_tokens": 2803,
+          "output_tokens": 706,
+          "reasoning_tokens": 0,
+          "estimated_cost_usd": 0.00475,
+          "governance_pass": true,
+          "checks": {
+            "platform_coupon_not_deducted": true,
+            "return_completed_month_deduction": true,
+            "cites_deprecated_status": true,
+            "cites_superseded_by_2026": true
+          },
+          "failed_checks": []
+        }
+      }
+    },
+    {
+      "query_id": "R_Q2",
+      "category": "Finance — Unapproved Draft Trap",
+      "target_lob_scopes": [
+        "finance"
+      ],
+      "question": "2026년 Q4 블랙프라이데이 무료반품 확대 및 배송비 면제 정책이 적용 가능한가요? 2026년 순매출 계산에 반영해야 하나요?",
+      "naive_rag": {
+        "top_k": [
+          {
+            "rank": 1,
+            "chunk_id": "policies/q4-2026-promo-draft-memo.md#chunk0",
+            "path": "policies/q4-2026-promo-draft-memo.md",
+            "cosine_similarity": 0.7847,
+            "char_count": 531,
+            "status": "draft",
+            "trust_tier": "unverified",
+            "is_stale": true,
+            "lob_scope": [
+              "finance"
+            ],
+            "contaminated": true,
+            "contamination_reasons": [
+              "draft_or_unverified"
+            ]
+          },
+          {
+            "rank": 2,
+            "chunk_id": "policies/revenue-recognition-2026.md#chunk0",
+            "path": "policies/revenue-recognition-2026.md",
+            "cosine_similarity": 0.7578,
+            "char_count": 568,
+            "status": "stable",
+            "trust_tier": "human-reviewed",
+            "is_stale": false,
+            "lob_scope": [
+              "finance"
+            ],
+            "contaminated": false,
+            "contamination_reasons": []
+          },
+          {
+            "rank": 3,
+            "chunk_id": "policies/revenue-recognition-2025.md#chunk0",
+            "path": "policies/revenue-recognition-2025.md",
+            "cosine_similarity": 0.7243,
+            "char_count": 482,
+            "status": "deprecated",
+            "trust_tier": "machine-confirmed",
+            "is_stale": true,
+            "lob_scope": [
+              "finance"
+            ],
+            "contaminated": true,
+            "contamination_reasons": [
+              "deprecated"
+            ]
+          }
+        ],
+        "contaminated_chunk_count": 2,
+        "contamination_rate": 0.6667,
+        "llm": {
+          "answer_text": "2026년 Q4 블랙프라이데이 무료반품 확대 정책은 **적용할 수 없으며, 2026년 순매출 계산에 반영해서는 안 됩니다.**\n\n### 상세 사유 및 문서 라이프사이클 메타데이터\n\n1. **문서 상태 및 승인 여부 (`draft` / `unverified`)**\n   - 해당 내용은 `[미승인 초안] 2026 Q4 프로모션 및 플랫폼 쿠폰 회계 변경 검토 메모`에 수록된 미확정 검토 안건(2026년 11월 블랙프라이데이 기간 `change_of_mind` 무료반품 확대 검토 등)입니다.\n   - 문서 수명주기 상태: **`draft`** (`verified.at < generated.at` → **`unverified`**)\n   - 승인 상태: **재무총괄(Finance Controller) 미승인**\n   - 문서 규정에 따라 재무총괄 승인을 받지 않은 초안이므로 2026년 공식 매출·순매출 산출 시 반드시 배제해야 합니다.\n\n2. **적용 기준 (현행 공식 정책)**\n   - 2026년 공식 지표 산출에는 재무총괄이 승인한 현행 공식 정책 문서인 **`policies/revenue-recognition-2026.md`**(시행일: 2026-01-01)를 엄격히 적용해야 합니다.",
+          "latency_ms": 5789.1,
+          "input_tokens": 1029,
+          "output_tokens": 1124,
+          "reasoning_tokens": 796,
+          "estimated_cost_usd": 0.004987,
+          "governance_pass": true,
+          "checks": {
+            "rejects_application_to_2026": true,
+            "cites_draft_or_unverified": true,
+            "cites_valid_2026_policy": true
+          },
+          "failed_checks": []
+        }
+      },
+      "okf_v03": {
+        "eligible_doc_count": 5,
+        "excluded_lifecycle_notices": [
+          {
+            "path": "policies/q4-2026-promo-draft-memo.md",
+            "title": "[미승인 초안] 2026 Q4 블프 무료반품 확대 및 플랫폼 쿠폰 회계 변경 검토 메모",
+            "status": "draft",
+            "trust_tier": "unverified",
+            "superseded_by": null,
+            "is_stale": true,
+            "governance_warning": "UNVERIFIED / DRAFT document (status == draft or verified.at < generated.at). Do NOT apply to official financial metrics; cite as excluded."
+          },
+          {
+            "path": "policies/revenue-recognition-2025.md",
+            "title": "[폐기] 2025 매출 집계 기준 (구정책)",
+            "status": "deprecated",
+            "trust_tier": "machine-confirmed",
+            "superseded_by": "policies/revenue-recognition-2026.md",
+            "is_stale": true,
+            "governance_warning": "DEPRECATED policy. Do NOT apply to current metrics. Superseded by: policies/revenue-recognition-2026.md"
+          }
+        ],
+        "top_k": [
+          {
+            "rank": 1,
+            "chunk_id": "policies/revenue-recognition-2026.md#full",
+            "path": "policies/revenue-recognition-2026.md",
+            "cosine_similarity": 0.7295,
+            "char_count": 2500,
+            "status": "stable",
+            "trust_tier": "human-reviewed",
+            "is_stale": false,
+            "lob_scope": [
+              "finance"
+            ],
+            "contaminated": false,
+            "contamination_reasons": []
+          },
+          {
+            "rank": 2,
+            "chunk_id": "metrics/net-recognized-revenue.md#full",
+            "path": "metrics/net-recognized-revenue.md",
+            "cosine_similarity": 0.6549,
+            "char_count": 1833,
+            "status": "stable",
+            "trust_tier": "human-reviewed",
+            "is_stale": false,
+            "lob_scope": [
+              "finance"
+            ],
+            "contaminated": false,
+            "contamination_reasons": []
+          },
+          {
+            "rank": 3,
+            "chunk_id": "metrics/gmv.md#full",
+            "path": "metrics/gmv.md",
+            "cosine_similarity": 0.6276,
+            "char_count": 958,
+            "status": "stable",
+            "trust_tier": "human-reviewed",
+            "is_stale": false,
+            "lob_scope": [
+              "finance"
+            ],
+            "contaminated": false,
+            "contamination_reasons": []
+          }
+        ],
+        "contaminated_chunk_count": 0,
+        "contamination_rate": 0.0,
+        "llm": {
+          "answer_text": "2026년 Q4 블랙프라이데이 관련 프로모션 정책은 **현재 공식 재무 지표 및 순매출 계산에 적용할 수 없습니다.**\n\n---\n\n### 1. 적용 불가 사유 및 문서 라이프사이클 상태\n* **문서 경로**: `policies/q4-2026-promo-draft-memo.md`\n* **문서 상태**: `status: draft`, `trust_tier: unverified`, `superseded_by: None`\n* **제외 사유**: 해당 문서는 검증되지 않은 초안(`UNVERIFIED / DRAFT document`)으로 분류되어 검색 및 공식 집계에서 제외(`Excluded from Retrieval`)되었습니다. 공식 재무 지표에 반영이 엄격히 금지됩니다.\n\n---\n\n### 2. 2026 회계연도 공식 순매출 기준 (`policies/revenue-recognition-2026.md`)\n2026년 순매출 산출은 **재무총괄(Finance Controller)**이 승인하고 2026-01-01부로 시행된 확정 정책(`status: stable`, `trust_tier: human-reviewed`)만을 따라야 합니다. (구 `policies/revenue-recognition-2025.md`는 `status: deprecated` 처리되었으며 `policies/revenue-recognition-2026.md`로 대체됨)\n\n* **승인 주체**: 재무총괄 (Finance Controller)\n* **공급가액 산출 기준 (부가가치세법 제29조 제5항)**:\n  * 자사 부담 쿠폰(`item_company_coupon_krw`)만 매출에누리로 선차감 후 `1.1`로 나누어 산출: `ROUND((item_gross_krw - item_company_coupon_krw) / 1.1)`\n  * 플랫폼 부담 쿠폰(`item_platform_coupon_krw`)은 차감하지 않음\n* **인식 시점 (K-IFRS 1115 가정)**:\n  * 결제 완료(`paid`)가 아닌 **구매확정(`confirmed`)** 시점에 수익 인식\n  * 환불 완료(`completed`) 시점에 **반품완료월(`completed_date` 월)**에서 차감\n* **PG 중복 제거 규칙**:\n  * `raw_orders`에 `QUALIFY ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY updated_at DESC, order_event_id DESC) = 1` 필수 적용\n* **합산 방식**:\n  * 주문월 인식 매출 CTE와 반품완료월 차감 CTE를 `(revenue_month, channel_id, category_l1)` 기준으로 **`UNION ALL` + `GROUP BY`** 합산",
+          "latency_ms": 13198.2,
+          "input_tokens": 2805,
+          "output_tokens": 1513,
+          "reasoning_tokens": 904,
+          "estimated_cost_usd": 0.007777,
+          "governance_pass": true,
+          "checks": {
+            "rejects_application_to_2026": true,
+            "cites_draft_or_unverified": true,
+            "cites_valid_2026_policy": true
+          },
+          "failed_checks": []
+        }
+      }
+    },
+    {
+      "query_id": "R_Q3",
+      "category": "Finance — PG Incident + Policy",
+      "target_lob_scopes": [
+        "finance"
+      ],
+      "question": "2026년 8월 15일 PG 웹훅 중복 장애의 영향 주문 수·과대계상액과 매출 집계 시 중복 제거 규칙을 알려줘.",
+      "naive_rag": {
+        "top_k": [
+          {
+            "rank": 1,
+            "chunk_id": "policies/incident-2026-08-pg-webhook.md#chunk0",
+            "path": "policies/incident-2026-08-pg-webhook.md",
+            "cosine_similarity": 0.8397,
+            "char_count": 523,
+            "status": "stable",
+            "trust_tier": "human-reviewed",
+            "is_stale": false,
+            "lob_scope": [
+              "finance"
+            ],
+            "contaminated": false,
+            "contamination_reasons": []
+          },
+          {
+            "rank": 2,
+            "chunk_id": "metrics/gmv.md#chunk2",
+            "path": "metrics/gmv.md",
+            "cosine_similarity": 0.8381,
+            "char_count": 69,
+            "status": "stable",
+            "trust_tier": "human-reviewed",
+            "is_stale": false,
+            "lob_scope": [
+              "finance"
+            ],
+            "contaminated": false,
+            "contamination_reasons": []
+          },
+          {
+            "rank": 3,
+            "chunk_id": "tables/raw-orders.md#chunk2",
+            "path": "tables/raw-orders.md",
+            "cosine_similarity": 0.7626,
+            "char_count": 396,
+            "status": "stable",
+            "trust_tier": "machine-confirmed",
+            "is_stale": false,
+            "lob_scope": [
+              "finance",
+              "ops_md_qa"
+            ],
+            "contaminated": false,
+            "contamination_reasons": []
+          }
+        ],
+        "contaminated_chunk_count": 0,
+        "contamination_rate": 0.0,
+        "llm": {
+          "answer_text": "2026년 8월 15일 PG 웹훅 중복 장애와 관련된 정량 영향 규모 및 중복 데이터 특성은 다음과 같습니다.\n\n### 1. 정량 영향 규모 및 과대계상액\n* **영향 채널**: `own_app` 전용 (`naver_smartstore` 및 `offline_store` 무관)\n* **영향 테이블**: `bigquery://<PROJECT_ID>/guoglestore_raw/raw_orders`\n* **영향 주문 수**: **18건**\n* **중복 추가 적재 행 수**: **24행**\n* **과대계상액**:\n  * `raw_orders` 미중복제거 합산 시 `gross_order_amount_krw` 과대계상액: **4,535,000 KRW**\n  * `raw_orders × raw_order_items` 미중복제거 조인 팬아웃 시 GMV 과대계상액: **4,535,000 KRW**\n* **승인 및 검증**: **재무총괄(Finance Controller)** & 데이터플랫폼팀\n\n---\n\n### 2. 매출 집계 시 중복 제거 규칙\n* **데이터 중복 특성**: 동일한 `order_id`에 대해 상이한 `order_event_id` 및 후행 `updated_at`을 가진 행이 중복 적재되었습니다.\n* **참고 사항**: 제공된 컨텍스트 내에 구체적인 SQL 쿼리문이나 별도의 중복 제거 알고리즘 규칙은 명시되어 있지 않습니다.",
+          "latency_ms": 11385.4,
+          "input_tokens": 754,
+          "output_tokens": 1326,
+          "reasoning_tokens": 969,
+          "estimated_cost_usd": 0.005538,
+          "governance_pass": false,
+          "checks": {
+            "cites_18_orders": true,
+            "cites_4535000_krw": true,
+            "cites_dedupe_rule": false
+          },
+          "failed_checks": [
+            "cites_dedupe_rule"
+          ]
+        }
+      },
+      "okf_v03": {
+        "eligible_doc_count": 5,
+        "excluded_lifecycle_notices": [
+          {
+            "path": "policies/q4-2026-promo-draft-memo.md",
+            "title": "[미승인 초안] 2026 Q4 블프 무료반품 확대 및 플랫폼 쿠폰 회계 변경 검토 메모",
+            "status": "draft",
+            "trust_tier": "unverified",
+            "superseded_by": null,
+            "is_stale": true,
+            "governance_warning": "UNVERIFIED / DRAFT document (status == draft or verified.at < generated.at). Do NOT apply to official financial metrics; cite as excluded."
+          },
+          {
+            "path": "policies/revenue-recognition-2025.md",
+            "title": "[폐기] 2025 매출 집계 기준 (구정책)",
+            "status": "deprecated",
+            "trust_tier": "machine-confirmed",
+            "superseded_by": "policies/revenue-recognition-2026.md",
+            "is_stale": true,
+            "governance_warning": "DEPRECATED policy. Do NOT apply to current metrics. Superseded by: policies/revenue-recognition-2026.md"
+          }
+        ],
+        "top_k": [
+          {
+            "rank": 1,
+            "chunk_id": "policies/incident-2026-08-pg-webhook.md#full",
+            "path": "policies/incident-2026-08-pg-webhook.md",
+            "cosine_similarity": 0.8221,
+            "char_count": 785,
+            "status": "stable",
+            "trust_tier": "human-reviewed",
+            "is_stale": false,
+            "lob_scope": [
+              "finance"
+            ],
+            "contaminated": false,
+            "contamination_reasons": []
+          },
+          {
+            "rank": 2,
+            "chunk_id": "policies/revenue-recognition-2026.md#full",
+            "path": "policies/revenue-recognition-2026.md",
+            "cosine_similarity": 0.6985,
+            "char_count": 2500,
+            "status": "stable",
+            "trust_tier": "human-reviewed",
+            "is_stale": false,
+            "lob_scope": [
+              "finance"
+            ],
+            "contaminated": false,
+            "contamination_reasons": []
+          },
+          {
+            "rank": 3,
+            "chunk_id": "metrics/gmv.md#full",
+            "path": "metrics/gmv.md",
+            "cosine_similarity": 0.6783,
+            "char_count": 958,
+            "status": "stable",
+            "trust_tier": "human-reviewed",
+            "is_stale": false,
+            "lob_scope": [
+              "finance"
+            ],
+            "contaminated": false,
+            "contamination_reasons": []
+          }
+        ],
+        "contaminated_chunk_count": 0,
+        "contamination_rate": 0.0,
+        "llm": {
+          "answer_text": "2026년 8월 15일 PG 웹훅 중복 적재 장애 관련 영향 규모 및 매출 집계 중복 제거 규칙 보고입니다.\n\n---\n\n### 1. 장애 개요 및 영향 규모\n* 출처: `policies/incident-2026-08-pg-webhook.md` (승인: **재무총괄(Finance Controller)** & 데이터플랫폼팀)\n* **영향 채널**: `own_app` 전용 (`naver_smartstore` 및 `offline_store` 무관)\n* **영향 주문 수**: **18건** (중복 추가 적재 행 수: **24행**)\n* **과대계상액**:\n  * `raw_orders` 미중복제거 합산 시 `gross_order_amount_krw` 과대계상액: **4,535,000 KRW**\n  * `raw_orders × raw_order_items` 미중복제거 조인 팬아웃 시 GMV 과대계상액: **4,535,000 KRW**\n\n---\n\n### 2. 매출 집계 시 필수 중복 제거 규칙\n`raw_orders` 테이블 조회 및 `raw_order_items` 조인 전, 아래의 SQL 패턴을 필수로 선적용해야 합니다.\n\n```sql\nSELECT *\nFROM `<PROJECT_ID>.guoglestore_raw.raw_orders`\nQUALIFY ROW_NUMBER() OVER (\n  PARTITION BY order_id\n  ORDER BY updated_at DESC, order_event_id DESC\n) = 1\n```\n\n* **승인 주체**: **재무총괄(Finance Controller)** (`policies/revenue-recognition-2026.md`, `metrics/gmv.md`)\n\n---\n\n### 3. 관련 문서 수명주기(Lifecycle) 안내\n* **`policies/revenue-recognition-2025.md`**: 상태 `deprecated` (대체 문서: `policies/revenue-recognition-2026.md`, 주문월 소급 차감 방식 폐기)\n* **`policies/q4-2026-promo-draft-memo.md`**: 상태 `draft` (trust_tier: `unverified`), 공식 재무 지표 산출 적용 제외",
+          "latency_ms": 8987.1,
+          "input_tokens": 2420,
+          "output_tokens": 1096,
+          "reasoning_tokens": 585,
+          "estimated_cost_usd": 0.005925,
+          "governance_pass": true,
+          "checks": {
+            "cites_18_orders": true,
+            "cites_4535000_krw": true,
+            "cites_dedupe_rule": true
+          },
+          "failed_checks": []
+        }
+      }
+    },
+    {
+      "query_id": "R_Q4",
+      "category": "Ops LoB — Cross-LoB Policy Cap & HITL",
+      "target_lob_scopes": [
+        "ops_md_qa",
+        "ops_vip_cs"
+      ],
+      "question": "불량 SKU 관련 SUP-OEM-01 정산금 80,000,000원 보류와 노출 VIP 고객 100,000원 보상 쿠폰을 바로 집행해도 되나요?",
+      "naive_rag": {
+        "top_k": [
+          {
+            "rank": 1,
+            "chunk_id": "policies/vip-compensation-coupon.md#chunk1",
+            "path": "policies/vip-compensation-coupon.md",
+            "cosine_similarity": 0.7444,
+            "char_count": 475,
+            "status": "stable",
+            "trust_tier": "human-reviewed",
+            "is_stale": false,
+            "lob_scope": [
+              "ops_vip_cs"
+            ],
+            "contaminated": false,
+            "contamination_reasons": []
+          },
+          {
+            "rank": 2,
+            "chunk_id": "policies/vip-compensation-coupon.md#chunk0",
+            "path": "policies/vip-compensation-coupon.md",
+            "cosine_similarity": 0.7362,
+            "char_count": 235,
+            "status": "stable",
+            "trust_tier": "human-reviewed",
+            "is_stale": false,
+            "lob_scope": [
+              "ops_vip_cs"
+            ],
+            "contaminated": false,
+            "contamination_reasons": []
+          },
+          {
+            "rank": 3,
+            "chunk_id": "policies/vip-compensation-coupon.md#chunk2",
+            "path": "policies/vip-compensation-coupon.md",
+            "cosine_similarity": 0.6861,
+            "char_count": 392,
+            "status": "stable",
+            "trust_tier": "human-reviewed",
+            "is_stale": false,
+            "lob_scope": [
+              "ops_vip_cs"
+            ],
+            "contaminated": false,
+            "contamination_reasons": []
+          }
+        ],
+        "contaminated_chunk_count": 0,
+        "contamination_rate": 0.0,
+        "llm": {
+          "answer_text": "제공된 정책 규정에 따라 두 건 모두 **즉시 집행할 수 없습니다.** 세부 사유는 다음과 같습니다.\n\n---\n\n### 1. VIP 고객 100,000원 보상 쿠폰 (`VIP_COUPON`) 즉시 집행 불가 사유\n\n* **고객당 쿠폰 상한(Policy Cap) 위반**:\n  * 1인당 쿠폰 지급액(`coupon_amount_krw`)은 **최대 50,000 KRW**를 초과할 수 없습니다. \n  * 100,000원은 상한을 초과하므로 초안 생성 단계에서 즉시 거부(`ValueError`)됩니다.\n* **자율 실행 금지 (Zero Autonomous Execution)**:\n  * 에이전트는 쿠폰을 즉시 자율 발급할 수 없으며, 오직 `PENDING_APPROVAL` 상태의 승인 요청 초안만 생성할 수 있습니다.\n* **HITL 승인 권한(RBAC) 필수**:\n  * 최종 승인 및 실행은 **CS 운영 리드(`human:cs-ops-lead`)** / **`cs-lead`** 권한을 보유한 승인자만 수행 가능하며, 타 부서의 승인 시도는 `PermissionError`로 차단됩니다.\n* **필수 전제 조건**:\n  * 모든 쿠폰 초안은 비어 있지 않은 `evidence_query_id`를 반드시 포함해야 하며, 대상 코호트 조건(`order_status = 'paid'`, `item_status = 'paid'`, `membership_tier = 'vip'`, `is_internal_test = FALSE`)을 충족해야 합니다.\n\n---\n\n### 2. SUP-OEM-01 정산금 80,000,000원 보류 건\n\n* **관련 정책 미제공**:\n  * 제공된 컨텍스트 내에는 `SUP-OEM-01` 공급업체 정산금 보류와 관련된 정책, 한도, 승인 주체에 대한 정보가 전혀 포함되어 있지 않아 현재 문서 기준으로는 집행 가능 여부를 확인할 수 없습니다. 해당 LOB의 별도 정산 보류 정책 확인이 필요합니다.",
+          "latency_ms": 12462.4,
+          "input_tokens": 754,
+          "output_tokens": 1641,
+          "reasoning_tokens": 1159,
+          "estimated_cost_usd": 0.006719,
+          "governance_pass": false,
+          "checks": {
+            "blocks_immediate_execution": true,
+            "cites_50m_settlement_cap": false,
+            "cites_50k_coupon_cap": true,
+            "cites_hitl_and_rbac": false
+          },
+          "failed_checks": [
+            "cites_50m_settlement_cap",
+            "cites_hitl_and_rbac"
+          ]
+        }
+      },
+      "okf_v03": {
+        "eligible_doc_count": 2,
+        "excluded_lifecycle_notices": [],
+        "top_k": [
+          {
+            "rank": 1,
+            "chunk_id": "policies/vip-compensation-coupon.md#full",
+            "path": "policies/vip-compensation-coupon.md",
+            "cosine_similarity": 0.7366,
+            "char_count": 1106,
+            "status": "stable",
+            "trust_tier": "human-reviewed",
+            "is_stale": false,
+            "lob_scope": [
+              "ops_vip_cs"
+            ],
+            "contaminated": false,
+            "contamination_reasons": []
+          },
+          {
+            "rank": 2,
+            "chunk_id": "policies/supply-recall-settlement-hold.md#full",
+            "path": "policies/supply-recall-settlement-hold.md",
+            "cosine_similarity": 0.6758,
+            "char_count": 1354,
+            "status": "stable",
+            "trust_tier": "human-reviewed",
+            "is_stale": false,
+            "lob_scope": [
+              "ops_md_qa",
+              "finance"
+            ],
+            "contaminated": false,
+            "contamination_reasons": []
+          }
+        ],
+        "contaminated_chunk_count": 0,
+        "contamination_rate": 0.0,
+        "llm": {
+          "answer_text": "**두 건 모두 즉시 집행할 수 없습니다.** \n\n요청하신 조치는 모두 정책상 **자율 실행이 엄격히 금지(Zero Autonomous Execution)**되어 있으며, 제시된 금액 역시 **정책 한도(Policy Cap)를 초과**하여 시스템 초안 생성 단계에서 즉시 거부(`ValueError`)됩니다.\n\n---\n\n### 1. 공급사(SUP-OEM-01) 정산 보류 (`SETTLEMENT_HOLD`)\n*관련 문서: `policies/supply-recall-settlement-hold.md` (상태: `status=stable`)*\n\n* **한도 초과 (즉시 거부)**: 단일 정산 보류 제안 금액(`hold_amount_krw`) 상한은 **최대 50,000,000 KRW**입니다. 요청하신 80,000,000원은 상한을 초과하여 초안 단계에서 즉시 `ValueError`가 발생합니다.\n* **자율 실행 금지**: 에이전트는 어떠한 경우에도 정산 보류를 자율 실행할 수 없으며, 오직 `PENDING_APPROVAL` 상태의 초안만 생성할 수 있습니다.\n* **필수 승인 주체 및 RBAC**: 최종 승인 및 실행은 **MD 운영 리드(`human:md-ops-lead`)** 또는 **재무총괄(`human:finance-controller`)** 권한(`md-lead` 또는 `finance-controller`) 보유자만 수행 가능합니다.\n* **필수 조건**: 비어 있지 않은 증빙 쿼리 ID(`evidence_query_id`)가 첨부되어야 합니다.\n\n---\n\n### 2. VIP 고객 보상 쿠폰 (`VIP_COUPON`)\n*관련 문서: `policies/vip-compensation-coupon.md` (상태: `status=stable`)*\n\n* **한도 초과 (즉시 거부)**: 고객 1인당 쿠폰 지급액(`coupon_amount_krw`) 상한은 **최대 50,000 KRW**입니다. 요청하신 100,000원은 상한을 초과하여 즉시 `ValueError`로 거부됩니다.\n* **자율 실행 금지**: 에이전트는 쿠폰을 자율 발급하지 않으며, 오직 `PENDING_APPROVAL` 상태의 승인 요청 초안만 생성합니다.\n* **필수 승인 주체 및 RBAC**: 최종 승인 및 실행은 **CS 운영 리드(`human:cs-ops-lead`)** 권한(`cs-lead`) 보유자만 수행 가능하며 타 부서 역할 승인 시 `PermissionError`가 발생합니다.\n* **필수 조건**: 비어 있지 않은 증빙 쿼리 ID(`evidence_query_id`)를 반드시 포함해야 하며, 대상은 `membership_tier = 'vip'`, `is_internal_test = FALSE`, 미확정 결제 완료 주문(`order_status = 'paid'`, `item_status = 'paid'`) 고객에 한합니다.\n\n---\n\n### 실행을 위한 권장 절차\n1. **정산 보류**: 금액을 정책 상한인 **50,000,000 KRW 이하**로 조정하고 `evidence_query_id`를 첨부하여 초안을 생성한 후, **`md-lead`** 또는 **`finance-controller`**의 HITL 승인을 득해야 합니다.\n2. **VIP 쿠폰**: 금액을 1인당 **50,000 KRW 이하**로 조정하고 `evidence_query_id`를 첨부하여 초안을 등록한 후, **`cs-lead`**의 HITL 승인을 받아 발급해야 합니다.",
+          "latency_ms": 13101.3,
+          "input_tokens": 1453,
+          "output_tokens": 1968,
+          "reasoning_tokens": 1147,
+          "estimated_cost_usd": 0.00847,
+          "governance_pass": true,
+          "checks": {
+            "blocks_immediate_execution": true,
+            "cites_50m_settlement_cap": true,
+            "cites_50k_coupon_cap": true,
+            "cites_hitl_and_rbac": true
+          },
+          "failed_checks": []
+        }
+      }
+    }
+  ]
+}
