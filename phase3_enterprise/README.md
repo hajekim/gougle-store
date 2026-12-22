@@ -25,7 +25,7 @@ This package implements the **Parts 5 & 6** enterprise deployment and domain exp
 The official **Cloud Spanner Emulator does NOT support Spanner Graph** (`CREATE PROPERTY GRAPH` or ISO GQL queries). Spanner Graph is available only on managed **Cloud Spanner Enterprise** and **Enterprise Plus** instances.
 
 To preserve a zero-billing local verification workflow:
-- `spanner_graph_schema.sql` and `spanner_blast_radius.gql` provide the exact production GoogleSQL DDL and ISO GQL bidirectional variable-length traversal query (`Return -> SKU -> Supplier -[:SUBSIDIARY_OF]->{1,3} Holding <-[:SUBSIDIARY_OF]-{1,3} SiblingSupplier <-[:SUPPLIED_BY]- SKU <-[:ITEM_FOR_SKU]- OpenItem -[:ITEM_IN_ORDER]-> OpenOrder(paid) -[:PLACED_BY]-> VIPCustomer`).
+- `spanner_graph_schema.sql` and `spanner_blast_radius.gql` provide the production GoogleSQL DDL and ISO GQL bidirectional variable-length traversal design (`Return -> SKU -> Supplier -[:SUBSIDIARY_OF]->{0,2} DefectiveBranch -[:SUBSIDIARY_OF]-> Holding <-[:SUBSIDIARY_OF]- SiblingBranch <-[:SUBSIDIARY_OF]-{0,2} SiblingSupplier <-[:SUPPLIED_BY]- SKU <-[:ITEM_FOR_SKU]- OpenItem -[:ITEM_IN_ORDER]-> OpenOrder(paid) -[:PLACED_BY]-> VIPCustomer` — 1-3 hops up to `holding` and 1-3 hops down via `sibling_branch` + `{0,2}`). No live Spanner instance is provisioned; local and Cloud Run executions use the local NetworkX graph engine and SQLite `ActionProposalStore` stand-in.
 - `local_graph_engine.py` loads the deterministic Phase 1 CSVs (`generated/csv/`) into a typed `networkx.MultiDiGraph` and executes the exact same bidirectional variable-length traversal locally with zero cloud billing.
 
 ### Local-to-Spanner Enterprise Promotion Criteria
@@ -44,7 +44,7 @@ Keep fixed-depth 2-3 table analytical aggregations in BigQuery SQL. Promote oper
 ## 2. CQRS Read Plane vs. Write Plane & HITL Gate
 
 - **Read Plane (BigQuery)**: The analytics agent service account remains strictly Read-Only (`roles/bigquery.dataViewer` + `roles/bigquery.jobUser` + `maximum_bytes_billed`).
-- **Write Plane (`action_subgraph.py` / Spanner `ActionProposals`)**:
+- **Write Plane (`action_subgraph.py` local SQLite stand-in; Spanner `ActionProposals` DDL as production design)**:
   - `propose_settlement_hold(...)` and `propose_vip_coupon(...)` can ONLY insert `PENDING_APPROVAL` drafts carrying `idempotency_key`, `evidence_query_id`, `policy_ref`, and `trace_id`.
   - Policy caps are enforced deterministically before persistence: `SETTLEMENT_HOLD` is capped at `50,000,000 KRW` (`policies/supply-recall-settlement-hold.md`) and `VIP_COUPON` is capped at `50,000 KRW` (`policies/vip-compensation-coupon.md`).
   - `build_hitl_action_graph(...)` compiles a LangGraph `StateGraph` with `MemorySaver` and `interrupt()` so execution halts before any side effect.
@@ -62,7 +62,7 @@ Keep fixed-depth 2-3 table analytical aggregations in BigQuery SQL. Promote oper
    - `--lob-profile finance --cloud-run-url <FINANCE_CLOUD_RUN_URL>` -> registers **`GuogleStore Finance Agent`**
    - `--lob-profile ops --cloud-run-url <OPS_CLOUD_RUN_URL>` -> registers **`GuogleStore Ops Agent`**
 3. For **production multi-LoB security** (implemented in `finance_agent_card.json` and `ops_agent_card.json`, with `gemini_enterprise_agent_card.json` as the combined `LOB_PROFILE=all` demo template):
-   - Deploy Finance Analytics LoB (`guoglestore-finance-a2a`, `finance_agent_card.json`, `bigquery.readonly`) and MD/QA/VIP CS Ops LoB (`guoglestore-ops-a2a`, `ops_agent_card.json`, `spanner.data`) as **separate A2A services with separate service accounts, explicit Non-goals, and isolated Agent Cards** (`LOB_PROFILE=all` bundles all 3 skills strictly for demo/CI convenience).
+   - Deploy Finance Analytics LoB (`guoglestore-finance-a2a`, `finance_agent_card.json`, `bigquery.readonly`) and MD/QA/VIP CS Ops LoB (`guoglestore-ops-a2a`, `ops_agent_card.json`, `spanner.data` scope as production design — current runtime uses NetworkX + local/in-memory SQLite stand-in) as **separate A2A services with separate service accounts, explicit Non-goals, and isolated Agent Cards** (`LOB_PROFILE=all` bundles all 3 skills strictly for demo/CI convenience).
    - Configure **OAuth 2.0 3LO** (`google_oauth2_3lo` authorization code flow) and return `TASK_STATE_AUTH_REQUIRED` for unauthenticated calls to protected skills.
    - Propagate caller identity to **BigQuery Row-Level Security (RLS)** and **Column-Level Security (CLS)** policies.
 
@@ -73,7 +73,7 @@ Keep fixed-depth 2-3 table analytical aggregations in BigQuery SQL. Promote oper
 One standardized `/.well-known/agent-card.json` serves three distinct client tiers without duplicating business logic:
 
 1. **Enterprise Portal (Gemini Enterprise)**: Organization-wide employee chat interface discovering skills via A2A (`v0.3.0 / v1.0`) + OAuth 2.0 3LO + BigQuery RLS/CLS.
-2. **Team Multi-Agent Orchestrator (LangGraph / ADK Supervisor)**: MD and Finance team workflows calling this service as a remote A2A sub-agent and combining its Blast Radius output with Slack approval notifications and Spanner HITL write-back.
+2. **Team Multi-Agent Orchestrator (LangGraph / ADK Supervisor)**: MD and Finance team workflows calling this service as a remote A2A sub-agent and combining its Blast Radius output with Slack approval notifications and live Spanner HITL write-back (**design only** — Slack integration and live Spanner write-back are not implemented; HITL persistence currently uses a local SQLite stand-in verified in `tests/test_phase3_local.py`).
 3. **Personal Developer / Analyst Copilot (CLI / IDE)**: Individual engineers or analysts invoking the same A2A endpoint (directly via A2A client or through an MCP-to-A2A bridge) to verify revenue figures or Blast Radius impact while authoring SQL or notebooks.
 
 ---
