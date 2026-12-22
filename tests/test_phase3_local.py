@@ -1,0 +1,318 @@
+"""Zero-billing local verification tests for Phase 3 enterprise modules."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from a2a.types import AgentCard
+from google.protobuf.json_format import ParseDict
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.types import Command
+
+from phase3_enterprise.a2a_server import GuogleStoreA2AExecutor, create_a2a_asgi_app
+from phase3_enterprise.action_subgraph import (
+    ActionProposalStore,
+    ActionStatus,
+    ActionType,
+    build_hitl_action_graph,
+    propose_settlement_hold,
+    propose_vip_coupon,
+)
+from phase3_enterprise.local_graph_engine import DEFAULT_CSV_DIR, LocalSupplyGraphEngine
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PHASE3_DIR = REPO_ROOT / "phase3_enterprise"
+TRUTH_PATH = REPO_ROOT / "generated" / "expected_ground_truth.json"
+
+
+def _load_ground_truth() -> dict[str, Any]:
+    return json.loads(TRUTH_PATH.read_text(encoding="utf-8"))
+
+
+def test_local_graph_blast_radius_matches_ground_truth() -> None:
+    truth = _load_ground_truth()["blast_radius_aug_2026"]
+    engine = LocalSupplyGraphEngine.from_csv_dir(DEFAULT_CSV_DIR)
+    report = engine.run_blast_radius()
+
+    assert report.defective_sku_ids == [truth["defective_sku_id"]]
+    assert report.defective_oem_supplier_ids == [truth["defective_oem_supplier_id"]]
+    assert report.root_holding_supplier_ids == [truth["root_holding_supplier_id"]]
+    assert report.upward_paths == [["SUP-OEM-01", "SUP-SUB-01", "SUP-HOLD-01"]]
+    assert report.sibling_supplier_ids == ["SUP-OEM-03", "SUP-SUB-02"]
+    assert report.affected_sibling_sku_ids == ["SKU-LIV-001", "SKU-LIV-002"]
+    assert report.defective_return_count == truth["aug_high_defective_return_count"] == 16
+    assert report.open_vip_order_count == truth["sibling_subsidiary_open_vip_order_count"] == 16
+    assert report.affected_vip_customer_count == 15
+    assert report.affected_vip_customer_ids == truth["sibling_subsidiary_open_vip_customer_ids"]
+    assert set(report.owner_md_contacts.keys()) == {"kim_jihoon", "park_seoyeon"}
+    assert "SUP-OEM-01" in report.owner_md_contacts["kim_jihoon"]
+    assert "SUP-SUB-02" in report.owner_md_contacts["park_seoyeon"]
+
+
+def test_local_graph_engine_fails_fast_on_missing_dir(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        LocalSupplyGraphEngine.from_csv_dir(tmp_path / "nonexistent_csv_dir")
+
+
+def test_action_store_proposals_and_idempotency() -> None:
+    store = ActionProposalStore()
+    try:
+        hold1, created1 = propose_settlement_hold(
+            store,
+            supplier_id="SUP-OEM-01",
+            hold_amount_krw=15_000_000,
+            reason="Defective SKU-ELEC-001 spike",
+            evidence_query_id="bq-job-001",
+            idempotency_key="hold-sup-oem-01-2026-08",
+        )
+        hold2, created2 = propose_settlement_hold(
+            store,
+            supplier_id="SUP-OEM-01",
+            hold_amount_krw=15_000_000,
+            reason="Duplicate retry",
+            evidence_query_id="bq-job-001",
+            idempotency_key="hold-sup-oem-01-2026-08",
+        )
+        assert created1 is True
+        assert created2 is False
+        assert hold1.proposal_id == hold2.proposal_id
+        assert hold1.status == ActionStatus.PENDING_APPROVAL
+
+        coupon, coupon_created = propose_vip_coupon(
+            store,
+            customer_ids=["CUST-0004", "CUST-0006", "CUST-0004"],
+            coupon_amount_krw=20_000,
+            reason="VIP proactive care",
+            evidence_query_id="graph-run-001",
+            idempotency_key="vip-coupon-2026-08",
+        )
+        assert coupon_created is True
+        assert coupon.status == ActionStatus.PENDING_APPROVAL
+        assert coupon.payload["customer_count"] == 2
+        assert coupon.payload["total_budget_krw"] == 40_000
+    finally:
+        store.close()
+
+
+def test_hitl_graph_interrupt_approve_and_idempotent_replay() -> None:
+    store = ActionProposalStore()
+    try:
+        graph = build_hitl_action_graph(store, checkpointer=MemorySaver())
+        config = {"configurable": {"thread_id": "hitl-approve-thread-1"}}
+        initial_input = {
+            "action_type": ActionType.SETTLEMENT_HOLD.value,
+            "idempotency_key": "idem-hold-approve-001",
+            "evidence_query_id": "bq-evidence-2026-08",
+            "params": {
+                "supplier_id": "SUP-OEM-01",
+                "hold_amount_krw": 18_000_000,
+                "reason": "16 defective high-severity returns on SKU-ELEC-001",
+            },
+        }
+
+        paused = graph.invoke(initial_input, config=config)
+        assert "__interrupt__" in paused
+        proposal_id = paused["proposal_id"]
+
+        stored_before = store.get_by_proposal_id(proposal_id)
+        assert stored_before is not None
+        assert stored_before.status == ActionStatus.PENDING_APPROVAL
+        assert stored_before.execution_receipt is None
+
+        resumed = graph.invoke(
+            Command(resume={"approved": True, "approver": "md-lead"}),
+            config=config,
+        )
+        assert resumed["status"] == ActionStatus.APPROVED_EXECUTED.value
+        assert resumed["approver"] == "md-lead"
+        assert resumed["execution_receipt"] == f"EXEC-{proposal_id}"
+
+        stored_after = store.get_by_proposal_id(proposal_id)
+        assert stored_after is not None
+        assert stored_after.status == ActionStatus.APPROVED_EXECUTED
+        assert stored_after.approver == "md-lead"
+
+        replay_config = {"configurable": {"thread_id": "hitl-approve-thread-replay"}}
+        replayed = graph.invoke(initial_input, config=replay_config)
+        assert "__interrupt__" not in replayed
+        assert replayed["deduplicated"] is True
+        assert replayed["proposal_id"] == proposal_id
+        assert replayed["status"] == ActionStatus.APPROVED_EXECUTED.value
+        assert len(store.list_proposals()) == 1
+    finally:
+        store.close()
+
+
+def test_hitl_graph_interrupt_reject_and_invalid_retransition() -> None:
+    store = ActionProposalStore()
+    try:
+        graph = build_hitl_action_graph(store, checkpointer=MemorySaver())
+        config = {"configurable": {"thread_id": "hitl-reject-thread-1"}}
+
+        paused = graph.invoke(
+            {
+                "action_type": ActionType.VIP_COUPON.value,
+                "idempotency_key": "idem-coupon-reject-001",
+                "evidence_query_id": "graph-evidence-2026-08",
+                "params": {
+                    "customer_ids": ["CUST-0004", "CUST-0006"],
+                    "coupon_amount_krw": 20_000,
+                    "reason": "Proactive VIP retention coupon",
+                },
+            },
+            config=config,
+        )
+        assert "__interrupt__" in paused
+        proposal_id = paused["proposal_id"]
+
+        resumed = graph.invoke(
+            Command(resume={"approved": False, "approver": "finance-lead"}),
+            config=config,
+        )
+        assert resumed["status"] == ActionStatus.REJECTED.value
+        assert resumed["approver"] == "finance-lead"
+        assert resumed["execution_receipt"] is None
+
+        with pytest.raises(ValueError, match="already finalized"):
+            store.transition_status(
+                proposal_id,
+                ActionStatus.APPROVED_EXECUTED,
+                approver="md-lead",
+                execution_receipt="EXEC-INVALID",
+            )
+    finally:
+        store.close()
+
+
+def test_a2a_server_agent_card_and_message_send_endpoints() -> None:
+    store = ActionProposalStore()
+    executor = GuogleStoreA2AExecutor.from_local_artifacts(action_store=store)
+    app = create_a2a_asgi_app(base_url="http://testserver", executor=executor)
+
+    async def _run_http_checks() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            health = await client.get("/healthz")
+            assert health.status_code == 200
+            assert health.json() == {"status": "ok"}
+
+            card_resp = await client.get("/.well-known/agent-card.json")
+            assert card_resp.status_code == 200
+            card = card_resp.json()
+            assert card["name"] == "GuogleStore Enterprise Retail Agent"
+            interfaces = card["supportedInterfaces"]
+            assert any(iface["protocolVersion"] == "1.0" for iface in interfaces)
+            assert {s["id"] for s in card["skills"]} == {
+                "retail_analytics",
+                "supply_blast_radius",
+                "hitl_action_proposal",
+            }
+
+            rpc_resp = await client.post(
+                "/",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": "req-blast-1",
+                    "method": "SendMessage",
+                    "params": {
+                        "message": {
+                            "messageId": "msg-1",
+                            "role": "ROLE_USER",
+                            "parts": [{"text": "SKU-ELEC-001 blast radius analysis"}],
+                        }
+                    },
+                },
+            )
+            assert rpc_resp.status_code == 200
+            rpc_body = rpc_resp.json()
+            assert rpc_body["id"] == "req-blast-1"
+            blast_payload = json.loads(rpc_body["result"]["parts"][0]["text"])
+            assert blast_payload["skill"] == "supply_blast_radius"
+            assert blast_payload["report"]["defective_return_count"] == 16
+            assert blast_payload["report"]["open_vip_order_count"] == 16
+            assert blast_payload["report"]["affected_vip_customer_count"] == 15
+
+            alias_resp = await client.post(
+                "/",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": "req-alias-2",
+                    "method": "message/send",
+                    "params": {
+                        "message": {
+                            "messageId": "msg-2",
+                            "role": "ROLE_USER",
+                            "parts": [{"text": "2026년 8월 실적 요약"}],
+                        }
+                    },
+                },
+            )
+            assert alias_resp.status_code == 200
+            alias_payload = json.loads(alias_resp.json()["result"]["parts"][0]["text"])
+            assert alias_payload["skill"] == "retail_analytics"
+            assert alias_payload["aug_2026_totals"]["gmv_krw"] == 28_283_000
+
+            rest_resp = await client.post(
+                "/message:send",
+                json={
+                    "message": {
+                        "messageId": "msg-3",
+                        "role": "ROLE_USER",
+                        "parts": [
+                            {
+                                "text": (
+                                    "SUP-OEM-01 settlement hold 15000000 "
+                                    "idempotency_key=a2a-test-hold-1"
+                                )
+                            }
+                        ],
+                    }
+                },
+            )
+            assert rest_resp.status_code == 200
+            rest_payload = json.loads(rest_resp.json()["message"]["parts"][0]["text"])
+            assert rest_payload["skill"] == "hitl_action_proposal"
+            assert rest_payload["proposal"]["status"] == ActionStatus.PENDING_APPROVAL.value
+            assert rest_payload["proposal"]["target_entity_id"] == "SUP-OEM-01"
+
+            bad_method = await client.post(
+                "/",
+                json={"jsonrpc": "2.0", "id": "req-err", "method": "UnknownMethod", "params": {}},
+            )
+            assert bad_method.status_code == 200
+            assert bad_method.json()["error"]["code"] == -32601
+
+    try:
+        asyncio.run(_run_http_checks())
+    finally:
+        store.close()
+
+
+def test_spanner_ddl_gql_and_gemini_enterprise_template_assets() -> None:
+    ddl = (PHASE3_DIR / "spanner_graph_schema.sql").read_text(encoding="utf-8")
+    assert "CREATE PROPERTY GRAPH GuogleStoreSupplyGraph" in ddl
+    assert "CREATE TABLE ActionProposals" in ddl
+    assert "LABEL SUBSIDIARY_OF" in ddl
+
+    gql = (PHASE3_DIR / "spanner_blast_radius.gql").read_text(encoding="utf-8")
+    assert "GRAPH GuogleStoreSupplyGraph" in gql
+    assert "SUBSIDIARY_OF" in gql
+    assert "membership_tier: 'vip'" in gql
+
+    template = json.loads(
+        (PHASE3_DIR / "gemini_enterprise_agent_card.json").read_text(encoding="utf-8")
+    )
+    parsed_card = ParseDict(template, AgentCard())
+    assert parsed_card.name == "GuogleStore Enterprise Retail Agent"
+    assert len(parsed_card.skills) == 3
+    assert any(
+        iface["url"].startswith("<CLOUD_RUN_URL>") and iface["protocolVersion"] == "1.0"
+        for iface in template["supportedInterfaces"]
+    )
+    assert "google_oauth2_3lo" in template["securitySchemes"]
+    assert "oauth2SecurityScheme" in template["securitySchemes"]["google_oauth2_3lo"]

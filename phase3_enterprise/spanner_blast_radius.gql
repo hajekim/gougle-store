@@ -1,0 +1,43 @@
+-- Official Spanner Graph ISO GQL bidirectional variable-length Blast Radius query.
+-- Traces Aug 2026 KST high-severity defective returns up to the root holding supplier
+-- (1..3 hops) and down sibling branches (0..3 hops) to open paid VIP orders.
+
+GRAPH GuogleStoreSupplyGraph
+MATCH
+  (ret:ReturnClaim {return_reason: 'defective', claim_severity: 'high'})
+    -[:RETURN_OF_SKU]->(defective_sku:Product)
+    -[:SUPPLIED_BY]->(defective_sup:Supplier)
+    -[:SUBSIDIARY_OF]->{0,2}(defective_branch:Supplier)
+    -[:SUBSIDIARY_OF]->(holding:Supplier),
+  (holding)
+    <-[:SUBSIDIARY_OF]-(sibling_branch:Supplier)
+    <-[:SUBSIDIARY_OF]-{0,2}(sibling_sup:Supplier)
+    <-[:SUPPLIED_BY]-(affected_sku:Product)
+    <-[:ITEM_FOR_SKU]-(open_item:OrderItem {item_status: 'paid'})
+    -[:ITEM_IN_ORDER]->(open_order:OrderNode {order_status: 'paid'})
+    -[:PLACED_BY]->(vip:Customer {membership_tier: 'vip', is_internal_test: false})
+WHERE
+  ret.requested_at >= TIMESTAMP '2026-07-31 15:00:00+00'
+  AND ret.requested_at < TIMESTAMP '2026-08-31 15:00:00+00'
+  AND holding.parent_supplier_id IS NULL
+  AND defective_branch.supplier_id <> sibling_branch.supplier_id
+RETURN
+  defective_sku.sku_id AS defective_sku_id,
+  defective_sup.supplier_id AS defective_oem_supplier_id,
+  holding.supplier_id AS root_holding_supplier_id,
+  sibling_sup.supplier_id AS sibling_supplier_id,
+  sibling_sup.owner_md AS sibling_owner_md,
+  affected_sku.sku_id AS affected_sibling_sku_id,
+  COUNT(DISTINCT ret.return_id) AS defective_return_count,
+  COUNT(DISTINCT open_order.order_id) AS open_vip_order_count,
+  COUNT(DISTINCT vip.customer_id) AS affected_vip_customer_count
+GROUP BY
+  defective_sku_id,
+  defective_oem_supplier_id,
+  root_holding_supplier_id,
+  sibling_supplier_id,
+  sibling_owner_md,
+  affected_sibling_sku_id
+ORDER BY
+  open_vip_order_count DESC,
+  sibling_supplier_id ASC;
