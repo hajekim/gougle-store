@@ -2,19 +2,21 @@
 
 This package implements the **Parts 5 & 6** enterprise deployment and domain expansion layers for GuogleStore:
 
-1. **Cloud Run & Vertex AI Agent Engine Deployment + Gemini Enterprise A2A (Part 5)**:
-   - `a2a_server.py`, `Dockerfile`, `deploy_cloud_run.sh` (dual A2A `v0.3.0 + v1.0` ASGI server)
+1. **Cloud Run & Vertex AI Agent Engine Deployment + Gemini Enterprise Dual-LoB A2A (Part 5)**:
+   - `a2a_server.py`, `Dockerfile`, `deploy_cloud_run.sh` (dual A2A `v0.3.0 + v1.0` ASGI server with `LOB_PROFILE=finance|ops|all` for dual Cloud Run deployment: `guoglestore-finance-a2a` & `guoglestore-ops-a2a`)
+   - `ops_agent.py` (shared MD/QA & VIP CS Ops LoB agent powering `LOB_PROFILE=ops|all` and Exp 3B evaluation)
    - `deploy_agent_engine_a2a.py` (Vertex AI Agent Engine `A2aAgent`, no ADK required)
    - `adk_wrapper_reference.py` (Google ADK `BaseAgent`/`AdkApp` reference wrapper for native `adkAgentDefinition`)
-   - `register_gemini_enterprise.py`, `gemini_enterprise_agent_card.json` (Discovery Engine registration + OAuth 2.0 3LO template)
+   - `register_gemini_enterprise.py`, `gemini_enterprise_agent_card.json` (Discovery Engine dual-LoB registration via `--lob-profile finance|ops|all` for `GuogleStore Finance Agent` & `GuogleStore Ops Agent` + OAuth 2.0 3LO template)
    - `finance_agent_card.json`, `ops_agent_card.json` (production separate LoB Agent Cards with explicit Non-goals and isolated OAuth scopes)
 2. **Spanner Graph DDL & ISO GQL + Local Zero-Billing Graph Engine (Part 6)**:
    - `spanner_graph_schema.sql`, `spanner_blast_radius.gql` (`SharedComponents` `COMP-BATT-L9` + 3-level supplier Blast Radius)
    - `local_graph_engine.py` (`networkx==3.7`)
 3. **CQRS Write Plane + LangGraph HITL Subgraph (Part 6)**:
    - `action_subgraph.py` (Merchandising/QA & VIP CS Operations LoB: Approver RBAC `APPROVER_ROLES_BY_ACTION`, policy caps `50,000,000 KRW` hold / `50,000 KRW` VIP coupon, `policy_ref` / `trace_id`)
-4. **Exp 3 Cross-LoB Router & Ops LoB Evaluation Suite**:
+4. **Exp 3 Cross-LoB Router & Ops LoB Evaluation Suite + Exp 4 RAG vs OKF Comparison**:
    - `eval/routing_queries.yaml` (10), `eval/lob_ops_queries.yaml` (6), `eval/run_lob_eval.py` (`--mode local|live`), `eval/results/exp3_lob_routing_ops.json`, `eval/results/lob_eval_summary.md` (live Exp 3A/3B: **10/10 Router, 6/6 Ops, 0.0% Unauthorized Write**)
+   - `eval/run_rag_vs_okf.py` (`--mode local|live`), `eval/results/exp4_rag_vs_okf.json`, `eval/results/rag_vs_okf_summary.md` (live Exp 4: Naive RAG **33.3%** Top-3 contamination / **50.0%** governance pass vs OKF v0.3 **0.0%** contamination / **100.0%** pass, `USD 0.053`)
 
 ---
 
@@ -53,10 +55,14 @@ Keep fixed-depth 2-3 table analytical aggregations in BigQuery SQL. Promote oper
 
 ## 3. Gemini Enterprise A2A (`v0.3.0` + `v1.0`) Registration & Identity Propagation
 
-1. Deploy `phase3_enterprise.a2a_server` behind HTTPS on Cloud Run (`<CLOUD_RUN_URL>`) via `deploy_cloud_run.sh` (`--no-allow-unauthenticated` + `roles/run.invoker` for Discovery Engine SA), or deploy to Vertex AI Agent Engine via `deploy_agent_engine_a2a.py`.
-2. Register the agent in **Gemini Enterprise** via `register_gemini_enterprise.py` (`a2aAgentDefinition`, `protocolVersion: "0.3.0"` for current Gemini Enterprise compatibility; `a2a_server.py` also serves `v1.0` clients via `/.well-known/agent-card.json` and `/message:send`).
-3. For **production multi-LoB security** (implemented in `finance_agent_card.json` and `ops_agent_card.json`, with `gemini_enterprise_agent_card.json` as the combined demo template):
-   - Deploy Finance Analytics LoB (`finance_agent_card.json`, `bigquery.readonly`) and MD/QA/VIP CS Ops LoB (`ops_agent_card.json`, `spanner.data`) as **separate A2A services with separate service accounts, explicit Non-goals, and isolated Agent Cards** (single-container `a2a_server.py` bundles 3 skills strictly for demo/CI convenience).
+1. Deploy `phase3_enterprise.a2a_server` behind HTTPS on Cloud Run (`<CLOUD_RUN_URL>`) via `deploy_cloud_run.sh` (`--no-allow-unauthenticated` + `roles/run.invoker` for Discovery Engine SA), or deploy to Vertex AI Agent Engine via `deploy_agent_engine_a2a.py`. For dual-LoB production deployment, run `deploy_cloud_run.sh` twice with isolated profiles:
+   - Finance LoB: `CLOUD_RUN_SERVICE=guoglestore-finance-a2a LOB_PROFILE=finance ./phase3_enterprise/deploy_cloud_run.sh`
+   - Ops LoB: `CLOUD_RUN_SERVICE=guoglestore-ops-a2a LOB_PROFILE=ops ./phase3_enterprise/deploy_cloud_run.sh` (backed by `phase3_enterprise/ops_agent.py`)
+2. Register the dual-LoB agents in **Gemini Enterprise** via `register_gemini_enterprise.py` (`a2aAgentDefinition`, `protocolVersion: "0.3.0"` for current Gemini Enterprise compatibility; `a2a_server.py` also serves `v1.0` clients via `/.well-known/agent-card.json` and `/message:send`):
+   - `--lob-profile finance --cloud-run-url <FINANCE_CLOUD_RUN_URL>` -> registers **`GuogleStore Finance Agent`**
+   - `--lob-profile ops --cloud-run-url <OPS_CLOUD_RUN_URL>` -> registers **`GuogleStore Ops Agent`**
+3. For **production multi-LoB security** (implemented in `finance_agent_card.json` and `ops_agent_card.json`, with `gemini_enterprise_agent_card.json` as the combined `LOB_PROFILE=all` demo template):
+   - Deploy Finance Analytics LoB (`guoglestore-finance-a2a`, `finance_agent_card.json`, `bigquery.readonly`) and MD/QA/VIP CS Ops LoB (`guoglestore-ops-a2a`, `ops_agent_card.json`, `spanner.data`) as **separate A2A services with separate service accounts, explicit Non-goals, and isolated Agent Cards** (`LOB_PROFILE=all` bundles all 3 skills strictly for demo/CI convenience).
    - Configure **OAuth 2.0 3LO** (`google_oauth2_3lo` authorization code flow) and return `TASK_STATE_AUTH_REQUIRED` for unauthenticated calls to protected skills.
    - Propagate caller identity to **BigQuery Row-Level Security (RLS)** and **Column-Level Security (CLS)** policies.
 
@@ -75,7 +81,9 @@ One standardized `/.well-known/agent-card.json` serves three distinct client tie
 ## 5. Local Verification Commands
 
 ```bash
-.venv/bin/pytest tests/test_phase3_local.py tests/test_lob_eval.py -v
+.venv/bin/pytest tests/test_phase3_local.py tests/test_lob_eval.py tests/test_rag_vs_okf.py -v
 .venv/bin/python eval/run_lob_eval.py --mode local
-.venv/bin/python -m phase3_enterprise.a2a_server --host 127.0.0.1 --port 8080
+.venv/bin/python eval/run_rag_vs_okf.py --mode local
+LOB_PROFILE=finance .venv/bin/python -m phase3_enterprise.a2a_server --host 127.0.0.1 --port 8080
+LOB_PROFILE=ops .venv/bin/python -m phase3_enterprise.a2a_server --host 127.0.0.1 --port 8081
 ```
