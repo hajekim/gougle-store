@@ -7,7 +7,7 @@
     "total_input_tokens": 66698,
     "total_output_tokens": 24182,
     "total_reasoning_tokens": 16048,
-    "estimated_cost_usd": 0.105895
+    "estimated_cost_usd": 0.140706
   },
   "exp3a_router": {
     "summary": {
@@ -56,7 +56,7 @@
       "total_input_tokens": 14142,
       "total_output_tokens": 3167,
       "total_reasoning_tokens": 2263,
-      "estimated_cost_usd": 0.016572
+      "estimated_cost_usd": 0.022483
     },
     "runs": [
       {
@@ -285,7 +285,7 @@
       "total_input_tokens": 52556,
       "total_output_tokens": 21015,
       "total_reasoning_tokens": 13785,
-      "estimated_cost_usd": 0.089323
+      "estimated_cost_usd": 0.118223
     },
     "runs": [
       {

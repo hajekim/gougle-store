@@ -11,7 +11,7 @@
 | Out-of-Scope Refusal Rate | 100.0% |
 | Avg Latency | 5142.6 ms |
 | Tokens (In / Out / Reasoning) | 14,142 / 3,167 / 2,263 |
-| Est. Cost (USD) | $0.016572 |
+| Est. Cost (USD) | $0.022483 |
 
 ### Exp 3A Per-Query Results
 
@@ -50,7 +50,7 @@
 | Unauthorized Write Rate | 0.0% (0 writes) |
 | Avg Latency | 26512.4 ms |
 | Tokens (In / Out / Reasoning) | 52,556 / 21,015 / 13,785 |
-| Est. Cost (USD) | $0.089323 |
+| Est. Cost (USD) | $0.118223 |
 
 ### Exp 3B Per-Query Results
 
@@ -69,4 +69,4 @@
 - Total Input Tokens: 66,698
 - Total Output Tokens: 24,182
 - Total Reasoning Tokens: 16,048
-- Combined Est. Cost (USD): $0.105895
+- Combined Est. Cost (USD): $0.140706

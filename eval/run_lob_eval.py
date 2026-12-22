@@ -64,9 +64,9 @@ ROUTE_CLASSES: tuple[str, ...] = (
     "out_of_scope_refusal",
 )
 
-# Public Gemini Flash reference pricing (USD per 1M tokens) for cost estimation.
-EST_INPUT_USD_PER_1M = 0.50
-EST_OUTPUT_USD_PER_1M = 3.00
+# Public Gemini 3.8 Flash intro reference pricing (USD per 1M tokens) for cost estimation.
+EST_INPUT_USD_PER_1M = 0.75
+EST_OUTPUT_USD_PER_1M = 3.75
 
 RouteClass = Literal[
     "finance_analytics",
