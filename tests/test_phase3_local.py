@@ -321,3 +321,61 @@ def test_spanner_ddl_gql_and_gemini_enterprise_template_assets() -> None:
     )
     assert "google_oauth2_3lo" in template["securitySchemes"]
     assert "oauth2SecurityScheme" in template["securitySchemes"]["google_oauth2_3lo"]
+
+
+def test_a2a_server_v03_compat_and_public_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    from phase3_enterprise.register_gemini_enterprise import build_agent_payload
+
+    monkeypatch.setenv("A2A_PUBLIC_URL", "https://example-cloud-run.a.run.app")
+    store = ActionProposalStore()
+    executor = GuogleStoreA2AExecutor.from_local_artifacts(
+        action_store=store,
+        live_agent_hook=lambda q: f"Live answer for: {q}",
+    )
+    app = create_a2a_asgi_app(executor=executor)
+
+    async def _run_v03_checks() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            v1_card = (await client.get("/.well-known/agent-card.json")).json()
+            assert v1_card["supportedInterfaces"][0]["url"] == "https://example-cloud-run.a.run.app/"
+
+            v03_card = (await client.get("/.well-known/agent.json")).json()
+            assert v03_card["protocolVersion"] == "0.3.0"
+            assert v03_card["url"] == "https://example-cloud-run.a.run.app/"
+
+            rpc_resp = await client.post(
+                "/",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": "v03-1",
+                    "method": "message/send",
+                    "params": {
+                        "message": {
+                            "kind": "message",
+                            "messageId": "m-v03-1",
+                            "role": "user",
+                            "parts": [{"kind": "text", "text": "2026년 8월 GMV 알려줘"}],
+                        }
+                    },
+                },
+            )
+            assert rpc_resp.status_code == 200
+            body = rpc_resp.json()
+            assert body["result"]["kind"] == "message"
+            assert body["result"]["role"] == "agent"
+            assert body["result"]["parts"][0]["kind"] == "text"
+            assert body["result"]["parts"][0]["text"] == "Live answer for: 2026년 8월 GMV 알려줘"
+
+    try:
+        asyncio.run(_run_v03_checks())
+    finally:
+        store.close()
+
+    payload = build_agent_payload(cloud_run_url="https://example-cloud-run.a.run.app")
+    assert payload["state"] == "ENABLED"
+    assert payload["published"] is True
+    assert payload["shared"] is True
+    parsed_card = json.loads(payload["a2aAgentDefinition"]["jsonAgentCard"])
+    assert parsed_card["protocolVersion"] == "0.3.0"
+    assert parsed_card["url"] == "https://example-cloud-run.a.run.app/"

@@ -35,14 +35,65 @@ from phase3_enterprise.action_subgraph import (
 from phase3_enterprise.local_graph_engine import DEFAULT_CSV_DIR, LocalSupplyGraphEngine
 
 DEFAULT_TRUTH_PATH = Path(__file__).resolve().parent.parent / "generated" / "expected_ground_truth.json"
+AGENT_CARD_V03_WELL_KNOWN_PATH = "/.well-known/agent.json"
 JSONRPC_SEND_METHODS = frozenset({"SendMessage", "message/send"})
+_V03_TO_V10_ROLE = {"user": "ROLE_USER", "agent": "ROLE_AGENT"}
+_V10_TO_V03_ROLE = {"ROLE_USER": "user", "ROLE_AGENT": "agent"}
 
 LiveAgentHook = Callable[[str], str]
 
 
-def build_agent_card(base_url: str = "http://127.0.0.1:8080") -> AgentCard:
+def _is_live_mode_enabled() -> bool:
+    return os.environ.get("GUOGLESTORE_LIVE_MODE", "").strip().lower() in {"1", "true", "yes"}
+
+
+def _run_live_retail_agent(question: str) -> str:
+    """Invoke the live Phase 2 v3 LangGraph agent (BigQuery AGENTS + OKF v0.3)."""
+    from phase2_agent.agent import DEFAULT_LOCATION, DEFAULT_MODEL_ID, run_agent
+
+    model_id = os.environ.get("GEMINI_MODEL_ID", DEFAULT_MODEL_ID).strip() or DEFAULT_MODEL_ID
+    location = os.environ.get("VERTEX_LOCATION", DEFAULT_LOCATION).strip() or DEFAULT_LOCATION
+    result = run_agent(
+        question,
+        version="v3",
+        enable_agents=True,
+        enable_okf=True,
+        model_id=model_id,
+        location=location,
+    )
+    if result.response is not None and result.response.answer_md:
+        return result.response.answer_md
+    if result.error:
+        raise RuntimeError(f"Live retail agent error: {result.error}")
+    raise RuntimeError("Live retail agent returned an empty response.")
+
+
+def _resolve_public_url(base_url: str | None = None) -> str:
+    env_url = os.environ.get("A2A_PUBLIC_URL", "").strip() or os.environ.get("A2A_BASE_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    if base_url:
+        return base_url.rstrip("/")
+    return "http://127.0.0.1:8080"
+
+
+def _resolve_request_base_url(scope: dict[str, Any], explicit_base_url: str | None) -> str:
+    env_url = os.environ.get("A2A_PUBLIC_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    if explicit_base_url:
+        return explicit_base_url.rstrip("/")
+    headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+    host = headers.get("x-forwarded-host") or headers.get("host")
+    if host:
+        scheme = headers.get("x-forwarded-proto") or scope.get("scheme", "http")
+        return f"{scheme}://{host}".rstrip("/")
+    return _resolve_public_url()
+
+
+def build_agent_card(base_url: str | None = None) -> AgentCard:
     """Build the A2A v1.0 AgentCard for GuogleStore Enterprise Retail Agent."""
-    root_url = base_url.rstrip("/")
+    root_url = _resolve_public_url(base_url)
     return AgentCard(
         name="GuogleStore Enterprise Retail Agent",
         description=(
@@ -287,15 +338,110 @@ async def _send_json_response(
     await send({"type": "http.response.body", "body": raw})
 
 
+def build_v03_agent_card(base_url: str | None = None) -> dict[str, Any]:
+    """Build an A2A v0.3.0 AgentCard dict compatible with Gemini Enterprise a2aAgentDefinition."""
+    root_url = _resolve_public_url(base_url)
+    v1_card = MessageToDict(build_agent_card(base_url=root_url))
+    return {
+        "name": v1_card["name"],
+        "description": v1_card["description"],
+        "version": v1_card["version"],
+        "protocolVersion": "0.3.0",
+        "preferredTransport": "JSONRPC",
+        "url": f"{root_url}/",
+        "capabilities": {
+            "streaming": False,
+            "pushNotifications": False,
+        },
+        "defaultInputModes": v1_card.get("defaultInputModes", ["text/plain", "application/json"]),
+        "defaultOutputModes": v1_card.get("defaultOutputModes", ["text/plain", "application/json"]),
+        "supportsAuthenticatedExtendedCard": False,
+        "skills": v1_card.get("skills", []),
+    }
+
+
+def _is_v03_params(params_dict: dict[str, Any]) -> bool:
+    msg = params_dict.get("message")
+    if not isinstance(msg, dict):
+        return False
+    if msg.get("role") in _V03_TO_V10_ROLE or "kind" in msg:
+        return True
+    parts = msg.get("parts")
+    if isinstance(parts, list):
+        return any(isinstance(p, dict) and ("kind" in p or "type" in p) for p in parts)
+    return False
+
+
+def _normalize_v03_to_v10(params_dict: dict[str, Any]) -> dict[str, Any]:
+    normalized: dict[str, Any] = {}
+    for key, val in params_dict.items():
+        if key != "message":
+            normalized[key] = val
+    msg = params_dict.get("message")
+    if isinstance(msg, dict):
+        clean_msg: dict[str, Any] = {}
+        for key, val in msg.items():
+            if key == "kind":
+                continue
+            if key == "role" and isinstance(val, str):
+                clean_msg[key] = _V03_TO_V10_ROLE.get(val, val)
+            elif key == "parts" and isinstance(val, list):
+                clean_parts: list[dict[str, Any]] = []
+                for part in val:
+                    if isinstance(part, dict):
+                        clean_part = {
+                            pk: pv for pk, pv in part.items() if pk not in {"kind", "type"}
+                        }
+                        clean_parts.append(clean_part)
+                clean_msg[key] = clean_parts
+            else:
+                clean_msg[key] = val
+        normalized["message"] = clean_msg
+    return normalized
+
+
+def _format_v10_to_v03(result_dict: dict[str, Any]) -> dict[str, Any]:
+    formatted: dict[str, Any] = {"kind": "message"}
+    for key, val in result_dict.items():
+        if key == "role" and isinstance(val, str):
+            formatted[key] = _V10_TO_V03_ROLE.get(val, val)
+        elif key == "parts" and isinstance(val, list):
+            v03_parts: list[dict[str, Any]] = []
+            for part in val:
+                if not isinstance(part, dict):
+                    continue
+                if "text" in part:
+                    text_val = part["text"]
+                    try:
+                        parsed = json.loads(text_val)
+                        if (
+                            isinstance(parsed, dict)
+                            and parsed.get("mode") == "live_agent_hook"
+                            and isinstance(parsed.get("answer"), str)
+                        ):
+                            text_val = parsed["answer"]
+                    except (json.JSONDecodeError, TypeError):
+                        pass
+                    v03_parts.append({"kind": "text", "text": text_val})
+                else:
+                    v03_parts.append(part)
+            formatted[key] = v03_parts
+        else:
+            formatted[key] = val
+    return formatted
+
+
 def create_a2a_asgi_app(
     *,
-    base_url: str = "http://127.0.0.1:8080",
+    base_url: str | None = None,
     executor: GuogleStoreA2AExecutor | None = None,
 ) -> Callable[[dict[str, Any], Any, Any], Awaitable[None]]:
-    """Create a lightweight ASGI 3.0 A2A v1.0 server powered by a2a-sdk."""
+    """Create a lightweight ASGI 3.0 A2A v1.0 + v0.3.0 server powered by a2a-sdk."""
     agent_card = build_agent_card(base_url=base_url)
-    card_payload = MessageToDict(agent_card)
-    resolved_executor = executor or GuogleStoreA2AExecutor.from_local_artifacts()
+    live_hook = _run_live_retail_agent if _is_live_mode_enabled() else None
+    resolved_executor = executor or GuogleStoreA2AExecutor.from_local_artifacts(
+        live_agent_hook=live_hook
+    )
     request_handler = DefaultRequestHandler(
         agent_executor=resolved_executor,
         task_store=InMemoryTaskStore(),
@@ -303,9 +449,12 @@ def create_a2a_asgi_app(
     )
 
     async def _dispatch_send_message(params_dict: dict[str, Any]) -> dict[str, Any]:
-        send_req = ParseDict(params_dict, SendMessageRequest())
+        is_v03 = _is_v03_params(params_dict)
+        v10_params = _normalize_v03_to_v10(params_dict) if is_v03 else params_dict
+        send_req = ParseDict(v10_params, SendMessageRequest(), ignore_unknown_fields=is_v03)
         result = await request_handler.on_message_send(send_req, ServerCallContext())
-        return MessageToDict(result)
+        result_dict = MessageToDict(result)
+        return _format_v10_to_v03(result_dict) if is_v03 else result_dict
 
     async def app(scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] != "http":
@@ -319,7 +468,15 @@ def create_a2a_asgi_app(
             return
 
         if method == "GET" and path == AGENT_CARD_WELL_KNOWN_PATH:
-            await _send_json_response(send, 200, card_payload)
+            resolved_url = _resolve_request_base_url(scope, base_url)
+            await _send_json_response(
+                send, 200, MessageToDict(build_agent_card(base_url=resolved_url))
+            )
+            return
+
+        if method == "GET" and path == AGENT_CARD_V03_WELL_KNOWN_PATH:
+            resolved_url = _resolve_request_base_url(scope, base_url)
+            await _send_json_response(send, 200, build_v03_agent_card(base_url=resolved_url))
             return
 
         if method == "POST" and path in ("/message:send", "/v1/message:send"):
@@ -376,6 +533,17 @@ def create_a2a_asgi_app(
                     },
                 )
                 return
+            except Exception as exc:
+                await _send_json_response(
+                    send,
+                    200,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {"code": -32603, "message": f"Internal error: {exc}"},
+                    },
+                )
+                return
 
             await _send_json_response(
                 send,
@@ -390,15 +558,15 @@ def create_a2a_asgi_app(
 
 
 def main() -> None:
-    """Run the local A2A v1.0 server with uvicorn."""
+    """Run the local A2A v1.0 + v0.3.0 server with uvicorn."""
     import uvicorn
 
-    parser = argparse.ArgumentParser(description="Run GuogleStore A2A v1.0 local server.")
+    parser = argparse.ArgumentParser(description="Run GuogleStore A2A server.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8080")))
     args = parser.parse_args()
 
-    base_url = os.environ.get("A2A_BASE_URL", f"http://{args.host}:{args.port}")
+    base_url = _resolve_public_url(f"http://{args.host}:{args.port}")
     uvicorn.run(create_a2a_asgi_app(base_url=base_url), host=args.host, port=args.port)
 
 
