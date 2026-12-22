@@ -230,6 +230,7 @@ def build_agents_records(project_id: str = "<PROJECT_ID>") -> dict[str, list[dic
             ("category_l2", "STRING", "Lowercase sub-category name.", False),
             ("list_price_krw", "INT64", "VAT-inclusive list price in KRW.", False),
             ("cost_krw", "INT64", "Unit procurement cost in KRW.", False),
+            ("shared_component_id", "STRING", "Shared hardware component lot ID (e.g. COMP-BATT-L9 battery cell lot supplied by SUP-OEM-01; COMP-NONE if non-electronic).", False),
         ],
         "source.guoglestore.raw_customers": [
             ("customer_id", "STRING", "Primary key customer identifier.", False),

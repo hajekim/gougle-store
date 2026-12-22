@@ -68,42 +68,42 @@ SUPPLIERS: list[dict[str, str]] = [
     {
         "supplier_id": "SUP-HOLD-01",
         "parent_supplier_id": "",
-        "supplier_name": "한빛홀딩스",
+        "supplier_name": "오르빗홀딩스",
         "owner_md": "kim_jihoon",
         "tier": "holding",
     },
     {
         "supplier_id": "SUP-SUB-01",
         "parent_supplier_id": "SUP-HOLD-01",
-        "supplier_name": "한빛테크 브랜드",
+        "supplier_name": "오르빗테크 브랜드",
         "owner_md": "kim_jihoon",
         "tier": "subsidiary",
     },
     {
         "supplier_id": "SUP-SUB-02",
         "parent_supplier_id": "SUP-HOLD-01",
-        "supplier_name": "한빛리빙 디스트리뷰션",
+        "supplier_name": "오르빗리빙 디스트리뷰션",
         "owner_md": "park_seoyeon",
         "tier": "subsidiary",
     },
     {
         "supplier_id": "SUP-OEM-01",
         "parent_supplier_id": "SUP-SUB-01",
-        "supplier_name": "한빛정밀 OEM",
+        "supplier_name": "오르빗정밀 OEM",
         "owner_md": "kim_jihoon",
         "tier": "oem",
     },
     {
         "supplier_id": "SUP-OEM-02",
         "parent_supplier_id": "SUP-SUB-01",
-        "supplier_name": "한빛파워모듈 OEM",
+        "supplier_name": "오르빗파워모듈 OEM",
         "owner_md": "kim_jihoon",
         "tier": "oem",
     },
     {
         "supplier_id": "SUP-OEM-03",
         "parent_supplier_id": "SUP-SUB-02",
-        "supplier_name": "한빛홈어플라이언스 OEM",
+        "supplier_name": "오르빗홈어플라이언스 OEM",
         "owner_md": "park_seoyeon",
         "tier": "oem",
     },
@@ -160,6 +160,7 @@ PRODUCTS: list[dict[str, Any]] = [
         "category_l2": "audio",
         "list_price_krw": 249000,
         "cost_krw": 118000,
+        "shared_component_id": "COMP-BATT-L9",
     },
     {
         "sku_id": "SKU-ELEC-002",
@@ -169,6 +170,7 @@ PRODUCTS: list[dict[str, Any]] = [
         "category_l2": "charger",
         "list_price_krw": 79000,
         "cost_krw": 34000,
+        "shared_component_id": "COMP-GAN-100",
     },
     {
         "sku_id": "SKU-ELEC-003",
@@ -178,6 +180,7 @@ PRODUCTS: list[dict[str, Any]] = [
         "category_l2": "wearable",
         "list_price_krw": 329000,
         "cost_krw": 165000,
+        "shared_component_id": "COMP-OLED-S3",
     },
     {
         "sku_id": "SKU-ELEC-004",
@@ -187,15 +190,17 @@ PRODUCTS: list[dict[str, Any]] = [
         "category_l2": "peripheral",
         "list_price_krw": 169000,
         "cost_krw": 78000,
+        "shared_component_id": "COMP-SW-K1",
     },
     {
         "sku_id": "SKU-LIV-001",
         "supplier_id": "SUP-SUB-02",
-        "product_name": "구오글 스마트 공기청정기 미니",
+        "product_name": "구오글 무선 공기청정기 미니",
         "category_l1": "living",
         "category_l2": "air_care",
         "list_price_krw": 199000,
         "cost_krw": 92000,
+        "shared_component_id": "COMP-BATT-L9",
     },
     {
         "sku_id": "SKU-LIV-002",
@@ -205,6 +210,7 @@ PRODUCTS: list[dict[str, Any]] = [
         "category_l2": "lighting",
         "list_price_krw": 89000,
         "cost_krw": 39000,
+        "shared_component_id": "COMP-BATT-L9",
     },
     {
         "sku_id": "SKU-LIV-003",
@@ -214,6 +220,7 @@ PRODUCTS: list[dict[str, Any]] = [
         "category_l2": "kitchen",
         "list_price_krw": 45000,
         "cost_krw": 19000,
+        "shared_component_id": "COMP-NONE",
     },
     {
         "sku_id": "SKU-LIV-004",
@@ -223,6 +230,7 @@ PRODUCTS: list[dict[str, Any]] = [
         "category_l2": "fragrance",
         "list_price_krw": 59000,
         "cost_krw": 24000,
+        "shared_component_id": "COMP-NONE",
     },
     {
         "sku_id": "SKU-BTY-001",
@@ -232,6 +240,7 @@ PRODUCTS: list[dict[str, Any]] = [
         "category_l2": "skincare",
         "list_price_krw": 42000,
         "cost_krw": 14000,
+        "shared_component_id": "COMP-NONE",
     },
     {
         "sku_id": "SKU-BTY-002",
@@ -241,6 +250,7 @@ PRODUCTS: list[dict[str, Any]] = [
         "category_l2": "skincare",
         "list_price_krw": 38000,
         "cost_krw": 13000,
+        "shared_component_id": "COMP-NONE",
     },
     {
         "sku_id": "SKU-BTY-003",
@@ -250,6 +260,7 @@ PRODUCTS: list[dict[str, Any]] = [
         "category_l2": "suncare",
         "list_price_krw": 32000,
         "cost_krw": 11000,
+        "shared_component_id": "COMP-NONE",
     },
     {
         "sku_id": "SKU-BTY-004",
@@ -259,6 +270,7 @@ PRODUCTS: list[dict[str, Any]] = [
         "category_l2": "haircare",
         "list_price_krw": 48000,
         "cost_krw": 17000,
+        "shared_component_id": "COMP-NONE",
     },
 ]
 
@@ -667,6 +679,12 @@ def _compute_mart_and_truth(
             "defective_sku_id": "SKU-ELEC-001",
             "defective_oem_supplier_id": "SUP-OEM-01",
             "root_holding_supplier_id": "SUP-HOLD-01",
+            "shared_component_id": "COMP-BATT-L9",
+            "shared_component_affected_sku_ids": sorted(
+                p["sku_id"]
+                for p in products
+                if p["shared_component_id"] == "COMP-BATT-L9" and p["sku_id"] != "SKU-ELEC-001"
+            ),
             "aug_high_defective_return_count": len(aug_defective_oem01),
             "sibling_subsidiary_open_vip_order_count": len(sibling_open_vip_orders),
             "sibling_subsidiary_open_vip_customer_ids": sorted(sibling_open_vip_customers),
@@ -1043,9 +1061,10 @@ QUALIFY ROW_NUMBER() OVER (
 - SKU별, 결제수단(`payment_method`)별, 공급사별 분석 또는 전사 중복 제거 순고객 수(`COUNT(DISTINCT customer_id)`)가 필요한 경우에만 원천 테이블(`deduped_orders JOIN raw_order_items`)로 내려갑니다.
 - `distinct_customers`는 Non-additive 지표이므로 마트에서 `SUM(distinct_customers)`로 합산하는 것을 엄격히 금지합니다.
 
-## 2. 공급망 3단계 계층 및 2026년 8월 품질 이슈 참고
+## 2. 공급망 3단계 계층 및 공용 배터리 셀(`COMP-BATT-L9`) 품질 이슈 참고
 - `raw_suppliers`는 지주/모기업(`holding`) → 브랜드/유통 자회사(`subsidiary`) → 하위 제조사(`oem`) 3단계 `parent_supplier_id` 계층 구조를 가집니다.
-- 2026년 8월 기준 `SKU-ELEC-001` (`SUP-OEM-01`, 모기업 `SUP-HOLD-01`)에서 `return_reason = 'defective'` 및 `claim_severity = 'high'` 반품이 {br["aug_high_defective_return_count"]}건 집중 발생했으며, 동일 모기업 산하 형제 자회사(`SUP-SUB-02`, `SUP-OEM-03`) SKU에 미확정(`paid`) VIP 주문이 {br["sibling_subsidiary_open_vip_order_count"]}건 존재합니다.
+- `raw_products.shared_component_id`는 공용 부품 로트를 기록합니다. `SKU-ELEC-001`(에어버즈 프로 2), `SKU-LIV-001`(무선 공기청정기 미니), `SKU-LIV-002`(무선 무드램프 L2)는 모두 `SUP-OEM-01` 공급 리튬 배터리 셀 로트 `COMP-BATT-L9`를 공유합니다.
+- 2026년 8월 기준 `SKU-ELEC-001` (`SUP-OEM-01`, 모기업 `SUP-HOLD-01`)에서 `return_reason = 'defective'` 및 `claim_severity = 'high'` 반품이 {br["aug_high_defective_return_count"]}건 집중 발생했으며, 동일 모기업 산하 형제 자회사(`SUP-SUB-02`) 및 형제 자회사 산하 OEM(`SUP-OEM-03`)이 취급하는 `COMP-BATT-L9` 공용 SKU에 미확정(`paid`) VIP 주문이 {br["sibling_subsidiary_open_vip_order_count"]}건 존재합니다.
 """,
     }
 

@@ -1,14 +1,13 @@
 ---
-okf_version: "0.3"
 title: "GMV (Gross Merchandise Value, 거래액)"
 status: "stable"
 stale_after: "2027-03-31"
 generated:
   at: "2026-09-20T09:00:00Z"
-  by: "okf-curator"
+  by: "agent:okf-curator"
 verified:
   at: "2026-09-20T10:00:00Z"
-  by: "재무총괄(Finance Controller)"
+  by: "human:finance-controller"
 tags: ["metric", "gmv", "vat_inclusive"]
 ---
 

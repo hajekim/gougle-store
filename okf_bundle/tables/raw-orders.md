@@ -1,14 +1,13 @@
 ---
-okf_version: "0.3"
 title: "raw_orders 운영 가이드 및 PG 중복 제거 계약"
 status: "stable"
 stale_after: "2027-03-31"
 generated:
   at: "2026-09-20T09:00:00Z"
-  by: "okf-curator"
+  by: "agent:okf-curator"
 verified:
   at: "2026-09-20T10:00:00Z"
-  by: "재무총괄(Finance Controller)"
+  by: "process:dbt-ci"
 tags: ["table", "raw", "dedupe", "fanout"]
 ---
 

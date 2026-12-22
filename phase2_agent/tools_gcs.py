@@ -44,6 +44,28 @@ def _parse_iso_date(value: Any) -> date | None:
         return None
 
 
+def compute_trust_tier(
+    generated_at: datetime | None,
+    verified_at: datetime | None,
+    verified_by: str | None,
+) -> str:
+    """Compute OKF v0.3 trust tier (§5.3): human-reviewed, machine-confirmed, or unverified."""
+    if (
+        generated_at is None
+        or verified_at is None
+        or verified_at < generated_at
+        or not verified_by
+    ):
+        return "unverified"
+    if verified_by.startswith("human:"):
+        return "human-reviewed"
+    return "machine-confirmed"
+
+
+def _is_navigation_file(rel_path: str) -> bool:
+    return rel_path in {"index.md", "log.md"} or rel_path.endswith("/index.md")
+
+
 def evaluate_okf_frontmatter(
     raw_text: str, *, reference_date: date | None = None
 ) -> dict[str, Any]:
@@ -80,18 +102,7 @@ def evaluate_okf_frontmatter(
     raw_by = verified.get("by")
     verified_by = str(raw_by).strip() if raw_by is not None and str(raw_by).strip() else None
 
-    if status == "deprecated":
-        trust_tier = "deprecated"
-    elif (
-        status == "stable"
-        and generated_at is not None
-        and verified_at is not None
-        and verified_at >= generated_at
-        and bool(verified_by)
-    ):
-        trust_tier = "human-reviewed"
-    else:
-        trust_tier = "unverified"
+    trust_tier = compute_trust_tier(generated_at, verified_at, verified_by)
 
     stale_date = _parse_iso_date(fm.get("stale_after"))
     is_stale = bool(stale_date is not None and stale_date < ref_day)
@@ -176,11 +187,20 @@ class GCSToolKit:
         bundle_prefix = f"{self.prefix}/okf_bundle/"
         blobs = self.storage_client.list_blobs(self.bucket_name, prefix=bundle_prefix)
         documents: list[dict[str, Any]] = []
+        navigation: list[dict[str, Any]] = []
         tiers: set[str] = set()
         for blob in blobs:
             if not blob.name.endswith(".md"):
                 continue
             rel_path = blob.name[len(bundle_prefix) :]
+            if _is_navigation_file(rel_path):
+                role = (
+                    "root_index"
+                    if rel_path == "index.md"
+                    else ("changelog" if rel_path == "log.md" else "directory_index")
+                )
+                navigation.append({"path": rel_path, "role": role})
+                continue
             meta = evaluate_okf_frontmatter(
                 blob.download_as_text(encoding="utf-8"),
                 reference_date=self.reference_date,
@@ -202,10 +222,12 @@ class GCSToolKit:
                 }
             )
         documents.sort(key=lambda d: d["path"])
+        navigation.sort(key=lambda d: d["path"])
         self._manifest_cache = {
             "okf_version": "0.3",
             "document_count": len(documents),
             "tiers_present": sorted(tiers),
+            "navigation": navigation,
             "documents": documents,
         }
         self.gcs_fallback_scans += 1
@@ -269,14 +291,14 @@ class GCSToolKit:
 
         meta = evaluate_okf_frontmatter(raw_text, reference_date=self.reference_date)
         warning: str | None = None
-        if meta["trust_tier"] == "deprecated":
+        if meta["status"] == "deprecated":
             warning = (
                 f"DEPRECATED policy. Do NOT apply to current metrics. "
                 f"Superseded by: {meta['superseded_by']}"
             )
-        elif meta["trust_tier"] == "unverified":
+        elif meta["status"] == "draft" or meta["trust_tier"] == "unverified":
             warning = (
-                "UNVERIFIED / DRAFT document (status != stable or verified.at < generated.at). "
+                "UNVERIFIED / DRAFT document (status == draft or verified.at < generated.at). "
                 "Do NOT apply to official financial metrics; cite as excluded."
             )
         elif meta["is_stale"]:

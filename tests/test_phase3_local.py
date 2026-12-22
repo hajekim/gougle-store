@@ -43,8 +43,10 @@ def test_local_graph_blast_radius_matches_ground_truth() -> None:
     assert report.defective_oem_supplier_ids == [truth["defective_oem_supplier_id"]]
     assert report.root_holding_supplier_ids == [truth["root_holding_supplier_id"]]
     assert report.upward_paths == [["SUP-OEM-01", "SUP-SUB-01", "SUP-HOLD-01"]]
+    assert report.shared_component_ids == ["COMP-BATT-L9"]
     assert report.sibling_supplier_ids == ["SUP-OEM-03", "SUP-SUB-02"]
     assert report.affected_sibling_sku_ids == ["SKU-LIV-001", "SKU-LIV-002"]
+    assert report.shared_component_affected_sku_ids == ["SKU-LIV-001", "SKU-LIV-002"]
     assert report.defective_return_count == truth["aug_high_defective_return_count"] == 16
     assert report.open_vip_order_count == truth["sibling_subsidiary_open_vip_order_count"] == 16
     assert report.affected_vip_customer_count == 15
@@ -296,12 +298,15 @@ def test_a2a_server_agent_card_and_message_send_endpoints() -> None:
 def test_spanner_ddl_gql_and_gemini_enterprise_template_assets() -> None:
     ddl = (PHASE3_DIR / "spanner_graph_schema.sql").read_text(encoding="utf-8")
     assert "CREATE PROPERTY GRAPH GuogleStoreSupplyGraph" in ddl
+    assert "CREATE TABLE SharedComponents" in ddl
     assert "CREATE TABLE ActionProposals" in ddl
     assert "LABEL SUBSIDIARY_OF" in ddl
+    assert "LABEL USES_COMPONENT" in ddl
 
     gql = (PHASE3_DIR / "spanner_blast_radius.gql").read_text(encoding="utf-8")
     assert "GRAPH GuogleStoreSupplyGraph" in gql
     assert "SUBSIDIARY_OF" in gql
+    assert "USES_COMPONENT" in gql
     assert "membership_tier: 'vip'" in gql
 
     template = json.loads(

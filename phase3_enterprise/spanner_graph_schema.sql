@@ -20,6 +20,15 @@ CREATE TABLE SupplierHierarchy (
     FOREIGN KEY (parent_supplier_id) REFERENCES Suppliers (supplier_id)
 ) PRIMARY KEY (child_supplier_id, parent_supplier_id);
 
+CREATE TABLE SharedComponents (
+  component_id STRING(64) NOT NULL,
+  component_name STRING(256) NOT NULL,
+  supplier_id STRING(64) NOT NULL,
+  lot_code STRING(64) NOT NULL,
+  CONSTRAINT fk_components_supplier
+    FOREIGN KEY (supplier_id) REFERENCES Suppliers (supplier_id)
+) PRIMARY KEY (component_id);
+
 CREATE TABLE Products (
   sku_id STRING(64) NOT NULL,
   supplier_id STRING(64) NOT NULL,
@@ -28,8 +37,11 @@ CREATE TABLE Products (
   category_l2 STRING(64) NOT NULL,
   list_price_krw INT64 NOT NULL,
   cost_krw INT64 NOT NULL,
+  shared_component_id STRING(64) NOT NULL,
   CONSTRAINT fk_products_supplier
-    FOREIGN KEY (supplier_id) REFERENCES Suppliers (supplier_id)
+    FOREIGN KEY (supplier_id) REFERENCES Suppliers (supplier_id),
+  CONSTRAINT fk_products_component
+    FOREIGN KEY (shared_component_id) REFERENCES SharedComponents (component_id)
 ) PRIMARY KEY (sku_id);
 
 CREATE TABLE Customers (
@@ -124,6 +136,9 @@ CREATE PROPERTY GRAPH GuogleStoreSupplyGraph
     Products
       KEY (sku_id)
       LABEL Product PROPERTIES ALL COLUMNS,
+    SharedComponents
+      KEY (component_id)
+      LABEL SharedComponent PROPERTIES ALL COLUMNS,
     Customers
       KEY (customer_id)
       LABEL Customer PROPERTIES ALL COLUMNS,
@@ -148,6 +163,16 @@ CREATE PROPERTY GRAPH GuogleStoreSupplyGraph
       SOURCE KEY (sku_id) REFERENCES Products (sku_id)
       DESTINATION KEY (supplier_id) REFERENCES Suppliers (supplier_id)
       LABEL SUPPLIED_BY,
+    Products AS ProductUsesComponent
+      KEY (sku_id)
+      SOURCE KEY (sku_id) REFERENCES Products (sku_id)
+      DESTINATION KEY (shared_component_id) REFERENCES SharedComponents (component_id)
+      LABEL USES_COMPONENT,
+    SharedComponents AS ComponentSuppliedBy
+      KEY (component_id)
+      SOURCE KEY (component_id) REFERENCES SharedComponents (component_id)
+      DESTINATION KEY (supplier_id) REFERENCES Suppliers (supplier_id)
+      LABEL COMPONENT_SUPPLIED_BY,
     ReturnsClaims AS ReturnForSku
       KEY (return_id)
       SOURCE KEY (return_id) REFERENCES ReturnsClaims (return_id)

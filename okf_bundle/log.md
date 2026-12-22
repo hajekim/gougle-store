@@ -1,17 +1,3 @@
----
-okf_version: "0.3"
-title: "OKF v0.3 큐레이션 변경 이력"
-status: "stable"
-stale_after: "2027-03-31"
-generated:
-  at: "2026-09-20T09:00:00Z"
-  by: "okf-curator"
-verified:
-  at: "2026-09-20T10:00:00Z"
-  by: "재무총괄(Finance Controller)"
-tags: ["changelog", "governance"]
----
-
 # OKF v0.3 변경 이력 (Newest-First)
 
 ## 2026-09-20

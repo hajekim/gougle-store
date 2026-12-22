@@ -1,6 +1,8 @@
 -- Official Spanner Graph ISO GQL bidirectional variable-length Blast Radius query.
--- Traces Aug 2026 KST high-severity defective returns up to the root holding supplier
--- (1..3 hops) and down sibling branches (0..3 hops) to open paid VIP orders.
+-- Traces Aug 2026 KST high-severity defective returns along BOTH:
+--   1. 3-level supplier hierarchy (1..3 hops up to holding -> 1..3 hops down sibling branches)
+--   2. Shared battery-cell component lot causality (SKU-ELEC-001 -> COMP-BATT-L9 <- sibling SKUs)
+-- down to open paid VIP orders.
 
 GRAPH GuogleStoreSupplyGraph
 MATCH
@@ -12,7 +14,11 @@ MATCH
   (holding)
     <-[:SUBSIDIARY_OF]-(sibling_branch:Supplier)
     <-[:SUBSIDIARY_OF]-{0,2}(sibling_sup:Supplier)
-    <-[:SUPPLIED_BY]-(affected_sku:Product)
+    <-[:SUPPLIED_BY]-(affected_sku:Product),
+  (defective_sku)
+    -[:USES_COMPONENT]->(shared_comp:SharedComponent)
+    <-[:USES_COMPONENT]-(affected_sku),
+  (affected_sku)
     <-[:ITEM_FOR_SKU]-(open_item:OrderItem {item_status: 'paid'})
     -[:ITEM_IN_ORDER]->(open_order:OrderNode {order_status: 'paid'})
     -[:PLACED_BY]->(vip:Customer {membership_tier: 'vip', is_internal_test: false})
@@ -21,10 +27,12 @@ WHERE
   AND ret.requested_at < TIMESTAMP '2026-08-31 15:00:00+00'
   AND holding.parent_supplier_id IS NULL
   AND defective_branch.supplier_id <> sibling_branch.supplier_id
+  AND shared_comp.component_id <> 'COMP-NONE'
 RETURN
   defective_sku.sku_id AS defective_sku_id,
   defective_sup.supplier_id AS defective_oem_supplier_id,
   holding.supplier_id AS root_holding_supplier_id,
+  shared_comp.component_id AS shared_component_id,
   sibling_sup.supplier_id AS sibling_supplier_id,
   sibling_sup.owner_md AS sibling_owner_md,
   affected_sku.sku_id AS affected_sibling_sku_id,
@@ -35,6 +43,7 @@ GROUP BY
   defective_sku_id,
   defective_oem_supplier_id,
   root_holding_supplier_id,
+  shared_component_id,
   sibling_supplier_id,
   sibling_owner_md,
   affected_sibling_sku_id

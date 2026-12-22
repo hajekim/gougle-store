@@ -37,8 +37,10 @@ class BlastRadiusReport(BaseModel):
     defective_oem_supplier_ids: list[str]
     root_holding_supplier_ids: list[str]
     upward_paths: list[list[str]]
+    shared_component_ids: list[str]
     sibling_supplier_ids: list[str]
     affected_sibling_sku_ids: list[str]
+    shared_component_affected_sku_ids: list[str]
     open_vip_order_count: int
     open_vip_order_ids: list[str]
     affected_vip_customer_count: int
@@ -113,6 +115,7 @@ class LocalSupplyGraphEngine:
 
         for row in _read_csv_rows(target_dir / "raw_products.csv"):
             sku_node = f"SKU:{row['sku_id']}"
+            shared_comp_id = row.get("shared_component_id", "COMP-NONE").strip() or "COMP-NONE"
             graph.add_node(
                 sku_node,
                 label="Product",
@@ -123,8 +126,18 @@ class LocalSupplyGraphEngine:
                 category_l2=row["category_l2"],
                 list_price_krw=int(row["list_price_krw"]),
                 cost_krw=int(row["cost_krw"]),
+                shared_component_id=shared_comp_id,
             )
             graph.add_edge(sku_node, f"SUP:{row['supplier_id']}", label="SUPPLIED_BY")
+            if shared_comp_id != "COMP-NONE":
+                comp_node = f"COMP:{shared_comp_id}"
+                if not graph.has_node(comp_node):
+                    graph.add_node(
+                        comp_node,
+                        label="SharedComponent",
+                        component_id=shared_comp_id,
+                    )
+                graph.add_edge(sku_node, comp_node, label="USES_COMPONENT")
 
         for row in _read_csv_rows(target_dir / "raw_customers.csv"):
             graph.add_node(
@@ -276,9 +289,24 @@ class LocalSupplyGraphEngine:
                 remaining_hops = max(0, max_down_hops - 1)
                 sibling_sup_nodes.update(self._collect_descendants(branch_node, remaining_hops))
 
-        affected_sku_nodes: set[str] = set()
+        sibling_sku_nodes: set[str] = set()
         for sib_node in sibling_sup_nodes:
-            affected_sku_nodes.update(self._neighbors_by_edge_label(sib_node, "SUPPLIED_BY", reverse=True))
+            sibling_sku_nodes.update(self._neighbors_by_edge_label(sib_node, "SUPPLIED_BY", reverse=True))
+
+        shared_comp_nodes: set[str] = set()
+        comp_affected_sku_nodes: set[str] = set()
+        for sku_node in defective_sku_nodes:
+            for comp_node in self._neighbors_by_edge_label(sku_node, "USES_COMPONENT"):
+                shared_comp_nodes.add(comp_node)
+                for linked_sku in self._neighbors_by_edge_label(comp_node, "USES_COMPONENT", reverse=True):
+                    if linked_sku not in defective_sku_nodes:
+                        comp_affected_sku_nodes.add(linked_sku)
+
+        affected_sku_nodes = (
+            sibling_sku_nodes & comp_affected_sku_nodes
+            if comp_affected_sku_nodes
+            else sibling_sku_nodes
+        )
 
         open_vip_order_ids: set[str] = set()
         affected_vip_customer_ids: set[str] = set()
@@ -317,11 +345,17 @@ class LocalSupplyGraphEngine:
                 self.graph.nodes[n]["supplier_id"] for n in root_holding_nodes
             ),
             upward_paths=upward_paths,
+            shared_component_ids=sorted(
+                self.graph.nodes[n]["component_id"] for n in shared_comp_nodes
+            ),
             sibling_supplier_ids=sorted(
                 self.graph.nodes[n]["supplier_id"] for n in sibling_sup_nodes
             ),
             affected_sibling_sku_ids=sorted(
                 self.graph.nodes[n]["sku_id"] for n in affected_sku_nodes
+            ),
+            shared_component_affected_sku_ids=sorted(
+                self.graph.nodes[n]["sku_id"] for n in comp_affected_sku_nodes
             ),
             open_vip_order_count=len(open_vip_order_ids),
             open_vip_order_ids=sorted(open_vip_order_ids),

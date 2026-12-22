@@ -13,7 +13,9 @@ from typing import Any
 
 import yaml
 
-VALID_STATUSES = {"stable", "draft", "deprecated", "archived"}
+VALID_STATUSES = {"draft", "stable", "deprecated"}
+VALID_TRUST_TIERS = {"human-reviewed", "machine-confirmed", "unverified"}
+VALID_ACTOR_PREFIXES = ("human:", "agent:", "process:", "team:")
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n?(.*)\Z", re.DOTALL)
 FOOTNOTE_DEF_RE = re.compile(r"^\[\^([^\]]+)\]:", re.MULTILINE)
 FOOTNOTE_REF_RE = re.compile(r"\[\^([^\]]+)\](?!:)")
@@ -62,23 +64,26 @@ def _parse_iso_date(value: Any, field_name: str, rel_path: str, errors: list[str
         return None
 
 
-def _compute_trust_tier(
-    status: str,
+def compute_trust_tier(
     generated_at: datetime | None,
     verified_at: datetime | None,
     verified_by: str | None,
 ) -> str:
-    if status == "deprecated":
-        return "deprecated"
+    """Compute OKF v0.3 trust tier (§5.3): human-reviewed, machine-confirmed, or unverified."""
     if (
-        status == "stable"
-        and generated_at is not None
-        and verified_at is not None
-        and verified_at >= generated_at
-        and bool(verified_by)
+        generated_at is None
+        or verified_at is None
+        or verified_at < generated_at
+        or not verified_by
     ):
+        return "unverified"
+    if verified_by.startswith("human:"):
         return "human-reviewed"
-    return "unverified"
+    return "machine-confirmed"
+
+
+def _is_navigation_file(rel_path: str) -> bool:
+    return rel_path in {"index.md", "log.md"} or rel_path.endswith("/index.md")
 
 
 def _check_footnotes(body: str, rel_path: str, errors: list[str]) -> None:
@@ -128,12 +133,49 @@ def validate_okf_bundle(
         errors.append(f"No markdown files found in {bundle_dir}")
 
     documents: list[dict[str, Any]] = []
+    navigation: list[dict[str, Any]] = []
     tiers_seen: set[str] = set()
 
     for md_path in md_files:
         rel_path = md_path.relative_to(bundle_dir).as_posix()
         raw_text = md_path.read_text(encoding="utf-8")
         match = FRONTMATTER_RE.match(raw_text)
+
+        if rel_path == "index.md":
+            if not match:
+                errors.append("index.md: root bundle index must contain YAML frontmatter (§8.1).")
+                continue
+            fm_raw, body = match.group(1), match.group(2)
+            try:
+                fm = yaml.safe_load(fm_raw)
+            except yaml.YAMLError as err:
+                errors.append(f"index.md: invalid YAML frontmatter: {err}")
+                continue
+            if not isinstance(fm, dict):
+                errors.append("index.md: frontmatter must be a YAML mapping.")
+                continue
+            okf_ver = fm.get("okf_version")
+            if okf_ver != "0.3":
+                errors.append(f"index.md: okf_version must be string '0.3', got {okf_ver!r}.")
+            title = fm.get("title")
+            if not isinstance(title, str) or not title.strip():
+                errors.append("index.md: missing non-empty 'title'.")
+            _check_footnotes(body, rel_path, errors)
+            navigation.append({"path": rel_path, "role": "root_index", "title": title or ""})
+            continue
+
+        if _is_navigation_file(rel_path):
+            if match:
+                errors.append(
+                    f"{rel_path}: subdirectory index.md and log.md must NOT contain YAML frontmatter (§8)."
+                )
+            _check_footnotes(raw_text, rel_path, errors)
+            if rel_path == "log.md":
+                _check_log_ordering(raw_text, rel_path, errors)
+            role = "changelog" if rel_path == "log.md" else "directory_index"
+            navigation.append({"path": rel_path, "role": role})
+            continue
+
         if not match:
             errors.append(f"{rel_path}: missing YAML frontmatter block.")
             continue
@@ -149,9 +191,10 @@ def validate_okf_bundle(
             errors.append(f"{rel_path}: frontmatter must be a YAML mapping.")
             continue
 
-        okf_ver = fm.get("okf_version")
-        if okf_ver != "0.3":
-            errors.append(f"{rel_path}: okf_version must be string '0.3', got {okf_ver!r}.")
+        if "okf_version" in fm:
+            errors.append(
+                f"{rel_path}: okf_version is allowed ONLY in root index.md (§8.1)."
+            )
 
         title = fm.get("title")
         if not isinstance(title, str) or not title.strip():
@@ -175,7 +218,7 @@ def validate_okf_bundle(
 
         stale_after_val = fm.get("stale_after")
         stale_date = _parse_iso_date(stale_after_val, "stale_after", rel_path, errors)
-        if rel_path.startswith(("policies/", "metrics/")) and not rel_path.endswith("/index.md"):
+        if rel_path.startswith(("policies/", "metrics/")):
             if stale_date is None:
                 errors.append(f"{rel_path}: policy/metric document must define 'stale_after'.")
 
@@ -185,6 +228,11 @@ def validate_okf_bundle(
             generated_at = None
         else:
             generated_at = _parse_iso_dt(generated.get("at"), "generated.at", rel_path, errors)
+            gen_by = generated.get("by")
+            if gen_by is not None and not str(gen_by).strip().startswith(VALID_ACTOR_PREFIXES):
+                errors.append(
+                    f"{rel_path}: generated.by must use OKF v0.3 actor scheme {VALID_ACTOR_PREFIXES}, got {gen_by!r}."
+                )
 
         verified = fm.get("verified")
         verified_at = None
@@ -192,14 +240,16 @@ def validate_okf_bundle(
         if isinstance(verified, dict):
             verified_at = _parse_iso_dt(verified.get("at"), "verified.at", rel_path, errors)
             raw_by = verified.get("by")
-            verified_by = str(raw_by).strip() if raw_by is not None else None
+            verified_by = str(raw_by).strip() if raw_by is not None and str(raw_by).strip() else None
+            if verified_by is not None and not verified_by.startswith(VALID_ACTOR_PREFIXES):
+                errors.append(
+                    f"{rel_path}: verified.by must use OKF v0.3 actor scheme {VALID_ACTOR_PREFIXES}, got {verified_by!r}."
+                )
 
-        trust_tier = _compute_trust_tier(status, generated_at, verified_at, verified_by)
+        trust_tier = compute_trust_tier(generated_at, verified_at, verified_by)
         tiers_seen.add(trust_tier)
 
         _check_footnotes(body, rel_path, errors)
-        if rel_path == "log.md":
-            _check_log_ordering(body, rel_path, errors)
 
         uris = sorted(set(BIGQUERY_URI_RE.findall(raw_text)))
         documents.append(
@@ -220,17 +270,17 @@ def validate_okf_bundle(
         )
 
     if require_all_tiers:
-        expected_tiers = {"human-reviewed", "deprecated", "unverified"}
-        missing_tiers = sorted(expected_tiers - tiers_seen)
+        missing_tiers = sorted(VALID_TRUST_TIERS - tiers_seen)
         if missing_tiers:
             errors.append(
-                f"Bundle missing required 3-tier demo trust levels: {', '.join(missing_tiers)}"
+                f"Bundle missing required OKF v0.3 trust tiers: {', '.join(missing_tiers)}"
             )
 
     manifest = {
         "okf_version": "0.3",
         "document_count": len(documents),
         "tiers_present": sorted(tiers_seen),
+        "navigation": navigation,
         "documents": documents,
     }
     return ValidationResult(errors=errors, manifest=manifest)
@@ -243,7 +293,7 @@ def main() -> None:
     parser.add_argument(
         "--require-all-tiers",
         action="store_true",
-        help="Require all 3 demo trust tiers (human-reviewed, deprecated, unverified).",
+        help="Require all 3 OKF v0.3 trust tiers (human-reviewed, machine-confirmed, unverified).",
     )
     parser.add_argument(
         "--manifest-out",

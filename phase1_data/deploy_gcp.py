@@ -38,6 +38,7 @@ RAW_SCHEMAS: dict[str, list[bigquery.SchemaField]] = {
         bigquery.SchemaField("category_l2", "STRING", mode="REQUIRED"),
         bigquery.SchemaField("list_price_krw", "INT64", mode="REQUIRED"),
         bigquery.SchemaField("cost_krw", "INT64", mode="REQUIRED"),
+        bigquery.SchemaField("shared_component_id", "STRING", mode="REQUIRED"),
     ],
     "raw_customers": [
         bigquery.SchemaField("customer_id", "STRING", mode="REQUIRED"),

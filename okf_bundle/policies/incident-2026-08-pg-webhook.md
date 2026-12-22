@@ -1,14 +1,13 @@
 ---
-okf_version: "0.3"
 title: "장애 사후보고서: 2026-08-15 광복절 빅세일 PG 웹훅 중복 적재"
 status: "stable"
 stale_after: "2027-03-31"
 generated:
   at: "2026-08-20T09:00:00Z"
-  by: "data-platform-team"
+  by: "team:data-platform"
 verified:
   at: "2026-08-20T14:00:00Z"
-  by: "재무총괄(Finance Controller)"
+  by: "human:finance-controller"
 tags: ["incident", "pg_webhook", "own_app", "dedupe"]
 ---
 

@@ -187,42 +187,42 @@ def test_bq_toolkit_caps_bytes_rows_and_isolates_agents_tools() -> None:
 
 def test_okf_frontmatter_trust_tiers_and_manifest_cold_start_cache() -> None:
     human_md = """---
-okf_version: "0.3"
 title: "2026 Policy"
 status: "stable"
 stale_after: "2027-03-31"
 generated:
   at: "2026-09-20T09:00:00Z"
+  by: "agent:okf-curator"
 verified:
   at: "2026-09-20T10:00:00Z"
-  by: "Finance Controller"
+  by: "human:finance-controller"
 ---
 Body text.
 """
     draft_md = """---
-okf_version: "0.3"
 title: "Q4 Draft"
 status: "draft"
 stale_after: "2026-10-31"
 generated:
   at: "2026-09-18T15:00:00Z"
+  by: "team:commerce-planning"
 verified:
   at: "2026-09-10T09:00:00Z"
-  by: "commerce-planning"
+  by: "team:commerce-planning"
 ---
 Draft text.
 """
     dep_md = """---
-okf_version: "0.3"
 title: "2025 Legacy"
 status: "deprecated"
 superseded_by: "policies/revenue-recognition-2026.md"
 stale_after: "2025-12-31"
 generated:
   at: "2025-01-10T09:00:00Z"
+  by: "team:legacy-ops"
 verified:
   at: "2025-01-10T10:00:00Z"
-  by: "legacy-ops"
+  by: "team:legacy-ops"
 ---
 Legacy text.
 """
@@ -233,7 +233,8 @@ Legacy text.
     assert draft_eval["trust_tier"] == "unverified"
     assert draft_eval["is_stale"] is True
     dep_eval = evaluate_okf_frontmatter(dep_md, reference_date=ref)
-    assert dep_eval["trust_tier"] == "deprecated"
+    assert dep_eval["status"] == "deprecated"
+    assert dep_eval["trust_tier"] == "machine-confirmed"
     assert dep_eval["is_stale"] is True
 
     manifest = {

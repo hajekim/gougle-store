@@ -128,7 +128,19 @@ def test_three_level_supplier_hierarchy_and_blast_radius() -> None:
     assert sup_map["SUP-HOLD-01"]["parent_supplier_id"] == ""
     assert sup_map["SUP-SUB-02"]["parent_supplier_id"] == "SUP-HOLD-01"
 
+    assert sup_map["SUP-HOLD-01"]["supplier_name"] == "오르빗홀딩스"
+    orbit_ids = {"SUP-HOLD-01", "SUP-SUB-01", "SUP-SUB-02", "SUP-OEM-01", "SUP-OEM-02", "SUP-OEM-03"}
+    assert all(sup_map[sid]["supplier_name"].startswith("오르빗") for sid in orbit_ids)
+
+    prod_map = {p["sku_id"]: p for p in ds.products}
+    assert prod_map["SKU-ELEC-001"]["shared_component_id"] == "COMP-BATT-L9"
+    assert prod_map["SKU-LIV-001"]["shared_component_id"] == "COMP-BATT-L9"
+    assert prod_map["SKU-LIV-001"]["product_name"] == "구오글 무선 공기청정기 미니"
+    assert prod_map["SKU-LIV-002"]["shared_component_id"] == "COMP-BATT-L9"
+
     br = ds.expected_ground_truth["blast_radius_aug_2026"]
+    assert br["shared_component_id"] == "COMP-BATT-L9"
+    assert br["shared_component_affected_sku_ids"] == ["SKU-LIV-001", "SKU-LIV-002"]
     assert br["aug_high_defective_return_count"] >= 16
     assert br["sibling_subsidiary_open_vip_order_count"] >= 8
     assert len(br["sibling_subsidiary_open_vip_customer_ids"]) >= 6
@@ -137,12 +149,20 @@ def test_three_level_supplier_hierarchy_and_blast_radius() -> None:
 def test_okf_bundle_validation_manifest_and_zero_curation_loss(tmp_path: Path) -> None:
     res = validate_okf_bundle(OKF_BUNDLE_DIR, require_all_tiers=True)
     assert res.errors == []
-    assert res.manifest["document_count"] == 13
+    assert res.manifest["document_count"] == 8
+    assert len(res.manifest["navigation"]) == 5
     assert set(res.manifest["tiers_present"]) == {
-        "deprecated",
         "human-reviewed",
+        "machine-confirmed",
         "unverified",
     }
+    doc_by_path = {d["path"]: d for d in res.manifest["documents"]}
+    assert doc_by_path["policies/revenue-recognition-2026.md"]["trust_tier"] == "human-reviewed"
+    assert doc_by_path["policies/revenue-recognition-2025.md"]["status"] == "deprecated"
+    assert doc_by_path["policies/revenue-recognition-2025.md"]["trust_tier"] == "machine-confirmed"
+    assert doc_by_path["tables/mart-retail-net-revenue-monthly.md"]["trust_tier"] == "machine-confirmed"
+    assert doc_by_path["policies/q4-2026-promo-draft-memo.md"]["status"] == "draft"
+    assert doc_by_path["policies/q4-2026-promo-draft-memo.md"]["trust_tier"] == "unverified"
 
     all_okf_text = "\n".join(
         p.read_text(encoding="utf-8") for p in sorted(OKF_BUNDLE_DIR.rglob("*.md"))
@@ -179,35 +199,36 @@ def test_okf_bundle_validation_manifest_and_zero_curation_loss(tmp_path: Path) -
 
     # Production-safe default allows single-tier bundle when require_all_tiers=False
     mini = tmp_path / "mini_okf"
-    mini.mkdir()
+    (mini / "policies").mkdir(parents=True)
     (mini / "index.md").write_text(
         """---
 okf_version: "0.3"
 title: "Mini Index"
-status: "stable"
-generated:
-  at: "2026-09-20T00:00:00Z"
-verified:
-  at: "2026-09-20T01:00:00Z"
-  by: "owner"
 ---
 # Mini
 """,
         encoding="utf-8",
     )
     (mini / "log.md").write_text(
-        """---
-okf_version: "0.3"
-title: "Mini Log"
-status: "stable"
-generated:
-  at: "2026-09-20T00:00:00Z"
-verified:
-  at: "2026-09-20T01:00:00Z"
-  by: "owner"
----
+        """# Log
 ## 2026-09-20
 - Initial
+""",
+        encoding="utf-8",
+    )
+    (mini / "policies" / "sample.md").write_text(
+        """---
+title: "Sample Policy"
+status: "stable"
+stale_after: "2027-03-31"
+generated:
+  at: "2026-09-20T00:00:00Z"
+  by: "agent:okf-curator"
+verified:
+  at: "2026-09-20T01:00:00Z"
+  by: "human:finance-controller"
+---
+# Sample
 """,
         encoding="utf-8",
     )
@@ -217,27 +238,18 @@ verified:
 
 def test_okf_validator_rejects_broken_footnote_and_bad_log_order(tmp_path: Path) -> None:
     bad = tmp_path / "bad_okf"
-    bad.mkdir()
+    (bad / "policies").mkdir(parents=True)
     (bad / "index.md").write_text(
         """---
 okf_version: "0.3"
 title: "Bad Index"
-status: "deprecated"
-generated:
-  at: "2026-09-20T00:00:00Z"
 ---
-Broken footnote[^missing].
+# Bad
 """,
         encoding="utf-8",
     )
     (bad / "log.md").write_text(
-        """---
-okf_version: "0.3"
-title: "Bad Log"
-status: "stable"
-generated:
-  at: "2026-09-20T00:00:00Z"
----
+        """# Bad Log
 ## 2026-01-01
 - Older
 ## 2026-09-20
@@ -245,8 +257,23 @@ generated:
 """,
         encoding="utf-8",
     )
+    (bad / "policies" / "broken.md").write_text(
+        """---
+okf_version: "0.3"
+title: "Broken Policy"
+status: "deprecated"
+stale_after: "2025-12-31"
+generated:
+  at: "2026-09-20T00:00:00Z"
+  by: "agent:okf-curator"
+---
+Broken footnote[^missing].
+""",
+        encoding="utf-8",
+    )
     res = validate_okf_bundle(bad)
     joined = "\n".join(res.errors)
+    assert "okf_version is allowed ONLY in root index.md" in joined
     assert "superseded_by" in joined
     assert "footnote reference" in joined
     assert "newest-first" in joined
