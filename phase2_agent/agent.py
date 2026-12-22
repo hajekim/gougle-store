@@ -241,12 +241,9 @@ def _build_system_prompt(
     )
     schema_protocol = (
         "2. Schema & Grain Verification (1-2 calls max): Follow the preloaded `AGENTS.ROOT` SQL "
-        "skill strictly. Call `search_agents_catalog` only if you need column names/enums/lineage. "
-        "Enforce: KST `DATE_TRUNC(DATE(ordered_at, 'Asia/Seoul'), MONTH)`, `is_internal_test = FALSE`, "
-        "`raw_orders` QUALIFY deduplication before joining `raw_order_items`, VAT `/ 1.1` after "
-        "deducting `item_company_coupon_krw` only (never `item_platform_coupon_krw`), `UNION ALL` "
-        "refund-month attribution by `completed_date` (`refund_status = 'completed'`), and NEVER "
-        "`SUM(distinct_customers)` across rows (recount `COUNT(DISTINCT customer_id)` from deduped raw)."
+        "skill strictly as the single source of truth for timezone, deduplication, VAT, coupon, "
+        "refund attribution, and non-additive column rules (do not invent or override formulas). "
+        "Call `search_agents_catalog` only if you need column names, enums, or lineage."
         if enable_agents
         else "2. Schema Verification: Call `list_bigquery_tables` once, verify columns/rules, and "
         "avoid redundant exploratory SQL queries."

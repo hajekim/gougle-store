@@ -20,7 +20,7 @@ Reference implementation for the 7-part **GuogleStore Korean Retail AI Agent Arc
 | :--- | :--- | :--- | :--- |
 | Structured Data & Metadata | **BigQuery** | `guoglestore_raw` (7 tables), `guoglestore_mart` (1 table built via `dbt-bigquery`), dbt `AGENTS` catalog (5 tables from `target/manifest.json`), 500MB `dry_run` + `maximum_bytes_billed` guardrail | `dbt-duckdb==1.12.0` local mart build + 86 data tests + `sync_agents_schema.py --dry-run-dir` JSONL |
 | Unstructured Knowledge | **Cloud Storage** | OKF v0.3 bundle (15 files) + static `okf_manifest.json` index with `lob_scope` filtering | Local `okf_bundle/` directory + `generated/okf_manifest.json` |
-| LLM & Embeddings | **Vertex AI** | 3-tier Gemini (`location="global"`: `gemini-3.8-flash` Finance, `gemini-4-neon` Ops, `gemini-4-hydrogen` Router) + `gemini-embedding-001` (Exp 4 RAG baseline) | Deterministic mock LLM & local evaluation harness (`--mode local`, 42 pytest unit tests) |
+| LLM & Embeddings | **Vertex AI** | 3-tier Gemini (`location="global"`: `gemini-3.8-flash` Finance, `gemini-4-neon` Ops, `gemini-4-hydrogen` Router) + `gemini-embedding-001` (Exp 4 RAG baseline) | Deterministic mock LLM & local evaluation harness (`--mode local`, 46 pytest unit tests) |
 | Containerized Runtime | **Cloud Run** | Dual A2A `v0.3.0 + v1.0` ASGI servers (`guoglestore-finance-a2a`, `guoglestore-ops-a2a`) via `LOB_PROFILE` | Local `uvicorn` ASGI server (`127.0.0.1:8080`) |
 | Managed Agent Runtime | **Vertex AI Agent Engine** | Managed `A2aAgent` runtime (`guoglestore-a2a-agent-engine`, no ADK required; optional `adk_wrapper_reference.py`) | Local `uvicorn` A2A server / direct LangGraph execution |
 | Build & Image Hosting | **Cloud Build & Artifact Registry** | Container builds and versioned image hosting for Cloud Run A2A deployments | Local `uv` Python 3.13 environment + `pytest` |
@@ -48,7 +48,7 @@ uv pip install --python .venv/bin/python -e ".[dbt-local]"
 # Phase 1: Parse dbt target/manifest.json + skill Markdown and export BigQuery AGENTS JSONL locally
 .venv/bin/python phase1_data/sync_agents_schema.py --dry-run-dir generated/agents_jsonl
 
-# Run ALL 42 local zero-billing unit tests across Phase 1 (incl. dbt parity), Phase 2, Phase 3, Exp 3 LoB Eval, and Exp 4 RAG vs OKF
+# Run ALL 46 local zero-billing unit tests across Phase 1 (incl. dbt parity), Phase 2, Phase 3, Exp 3 LoB Eval, Exp 4 RAG vs OKF, and Security Red-Team
 .venv/bin/python -m pytest tests/ -v
 ```
 
@@ -61,7 +61,8 @@ export GOOGLE_CLOUD_PROJECT=<PROJECT_ID>
 export GUOGLESTORE_BUCKET=<BUCKET>
 
 # Phase 1: Deploy BigQuery (raw, mart, AGENTS) + GCS (docs, okf_bundle, okf_manifest.json) + smoke tests
-.venv/bin/python phase1_data/deploy_gcp.py
+# Add --run-dbt to materialize mart via isolated dbt-bigquery instead of fast-path CSV bootstrap
+.venv/bin/python phase1_data/deploy_gcp.py --run-dbt
 
 # Phase 2, Exp 3 & Exp 4: Run live 3-tier Vertex AI (location="global") evaluation suites
 # (gemini-3.8-flash Finance, gemini-4-hydrogen Exp 3A Router, gemini-4-neon Exp 3B Ops)
@@ -72,3 +73,15 @@ export GUOGLESTORE_BUCKET=<BUCKET>
 # Phase 3: Start local A2A v0.3.0+v1.0 ASGI server (set LOB_PROFILE=finance|ops|all; see phase3_enterprise/README.md for dual Cloud Run & Gemini Enterprise)
 LOB_PROFILE=all .venv/bin/uvicorn phase3_enterprise.a2a_server:create_a2a_asgi_app --factory --host 127.0.0.1 --port 8080
 ```
+
+## Reference vs. Production Boundaries
+
+This repository is intentionally designed as a **zero-billing locally reproducible reference architecture** with verified live Google Cloud integration. When promoting to a multi-team production enterprise environment, replace the following intentional reference simplifications:
+
+| Area | Reference Implementation (This Repo) | Production Replacement Target |
+| :--- | :--- | :--- |
+| **End-User Identity & RLS** | Dedicated LoB Service Accounts (`guoglestore-finance-sa`, `guoglestore-ops-sa`) + dataset allowlist & parameterized SQL in `tools_bq.py` | End-user OAuth 2.0 3LO / OIDC JWT delegation + BigQuery Authorized Views, Row-Level Security (RLS), and Column Policy Tags (CLS) |
+| **HITL Checkpointer & Task Store** | LangGraph `MemorySaver` + `InMemoryTaskStore` + Spanner OLTP (or local `:memory:` SQLite fallback) | Durable `PostgresSaver` / Cloud Spanner checkpointer + persistent A2A task store across Cloud Run replicas |
+| **External Action Execution** | Deterministic non-LLM receipt (`EXEC-{proposal_id}`) with policy caps & Approver RBAC prefix check | Verified IdP JWT approver claims + Slack/ServiceNow approval UI + idempotent ERP/PG webhooks with Saga compensation |
+| **Data Scale & Ingestion** | Deterministic synthetic retail fixture (`SEED = 20260815`, 921 raw orders, 160 mart rows, full-refresh dbt table) | Partitioned/clustered incremental dbt models + CDC/PubSub streaming ingestion |
+| **Observability & IaC** | In-memory `AuditCallbackHandler` + imperative deploy scripts + zero-billing GitHub Actions CI (`.github/workflows/ci.yml`) | OpenTelemetry -> Cloud Trace/Monitoring + multi-env (`dev`/`stage`/`prod`) Terraform + Cloud Armor / rate limiting + streaming A2A |

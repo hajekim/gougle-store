@@ -41,6 +41,15 @@ _BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _LINE_COMMENT_RE = re.compile(r"--[^\n]*")
 _STRING_LITERAL_RE = re.compile(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"")
 _AGENTS_DATASET_RE = re.compile(r"(?:`[^`]*\.AGENTS(?:\.[^`]*)?`|\bAGENTS\s*\.)", re.IGNORECASE)
+_FROM_JOIN_TABLE_RE = re.compile(
+    r"\b(?:FROM|JOIN)\s+(?:`([^`]+)`|([A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+))",
+    re.IGNORECASE,
+)
+
+
+def _escape_like(value: str) -> str:
+    """Escape LIKE wildcard and backslash characters for BigQuery ESCAPE '\\\\'."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 _KEYWORD_RE = re.compile(r"\b([A-Z_]+)\b")
 
 
@@ -81,6 +90,26 @@ def validate_readonly_sql(sql: str, *, allow_agents_dataset: bool) -> str:
 
     if not allow_agents_dataset and _AGENTS_DATASET_RE.search(_BLOCK_COMMENT_RE.sub(" ", cleaned)):
         raise SQLValidationError("AGENTS dataset access is disabled in the current mode.")
+
+    allowed_datasets = {"guoglestore_raw", "guoglestore_mart"}
+    if allow_agents_dataset:
+        allowed_datasets.add("AGENTS")
+
+    for match in _FROM_JOIN_TABLE_RE.finditer(sanitized):
+        raw_ref = (match.group(1) or match.group(2) or "").strip()
+        parts = [p.strip("`") for p in raw_ref.split(".") if p.strip("`")]
+        if any(p.upper() == "INFORMATION_SCHEMA" for p in parts):
+            raise SQLValidationError("INFORMATION_SCHEMA access is not allowed.")
+        if len(parts) >= 3:
+            if parts[0].lower() == "bigquery-public-data":
+                raise SQLValidationError("External public dataset access is not allowed.")
+            dataset = parts[1]
+        elif len(parts) == 2:
+            dataset = parts[0]
+        else:
+            continue
+        if dataset not in allowed_datasets:
+            raise SQLValidationError(f"Disallowed dataset reference: {dataset}")
 
     return cleaned
 
@@ -132,7 +161,13 @@ class BigQueryToolKit:
             datasets.append("AGENTS")
         return datasets
 
-    def execute_query(self, sql: str, *, tool_name: str = "run_bigquery_sql") -> dict[str, Any]:
+    def execute_query(
+        self,
+        sql: str,
+        *,
+        tool_name: str = "run_bigquery_sql",
+        query_parameters: list[Any] | None = None,
+    ) -> dict[str, Any]:
         """Validate, dry-run, execute a read-only query, and append an audit log record."""
         try:
             validated_sql = validate_readonly_sql(
@@ -152,7 +187,12 @@ class BigQueryToolKit:
             return {"ok": False, "error": str(err)}
 
         try:
-            dry_cfg = bigquery.QueryJobConfig(dry_run=True, use_query_cache=False)
+            params = list(query_parameters or [])
+            dry_cfg = bigquery.QueryJobConfig(
+                dry_run=True,
+                use_query_cache=False,
+                query_parameters=params,
+            )
             dry_job = self.client.query(validated_sql, job_config=dry_cfg)
             est_bytes = int(getattr(dry_job, "total_bytes_processed", 0) or 0)
             if est_bytes > self.max_bytes_billed:
@@ -176,6 +216,7 @@ class BigQueryToolKit:
             run_cfg = bigquery.QueryJobConfig(
                 maximum_bytes_billed=self.max_bytes_billed,
                 use_query_cache=True,
+                query_parameters=params,
             )
             job = self.client.query(validated_sql, job_config=run_cfg)
             result_iter = job.result(timeout=self.timeout_seconds)
@@ -245,21 +286,29 @@ class BigQueryToolKit:
         """Fetch an AGENTS.ROOT skill document and its AGENTS.SKILL_USE bindings."""
         if not self.enable_agents:
             return {"ok": False, "error": "AGENTS dataset is disabled in this mode."}
-        safe_key = skill_key.replace("'", "''").strip()
+        key = skill_key.strip().lower()
+        params = [
+            bigquery.ScalarQueryParameter("exact_key", "STRING", key),
+            bigquery.ScalarQueryParameter("like_key", "STRING", f"%{_escape_like(key)}%"),
+        ]
         root_sql = (
             f"SELECT name, type, description, content, TO_JSON_STRING(meta) AS meta_json "
             f"FROM `{self.project_id}.AGENTS.ROOT` "
-            f"WHERE LOWER(name) = LOWER('{safe_key}') OR LOWER(name) LIKE LOWER('%{safe_key}%') "
+            f"WHERE LOWER(name) = @exact_key OR LOWER(name) LIKE @like_key ESCAPE '\\\\' "
             f"ORDER BY name LIMIT 10"
         )
-        root_res = self.execute_query(root_sql, tool_name="get_agents_skill")
+        root_res = self.execute_query(
+            root_sql, tool_name="get_agents_skill", query_parameters=params
+        )
         use_sql = (
             f"SELECT skill_name, model_unique_id, usage_notes, TO_JSON_STRING(meta) AS meta_json "
             f"FROM `{self.project_id}.AGENTS.SKILL_USE` "
-            f"WHERE LOWER(skill_name) = LOWER('{safe_key}') OR LOWER(skill_name) LIKE LOWER('%{safe_key}%') "
+            f"WHERE LOWER(skill_name) = @exact_key OR LOWER(skill_name) LIKE @like_key ESCAPE '\\\\' "
             f"ORDER BY model_unique_id LIMIT 50"
         )
-        use_res = self.execute_query(use_sql, tool_name="get_agents_skill")
+        use_res = self.execute_query(
+            use_sql, tool_name="get_agents_skill", query_parameters=params
+        )
         return {
             "ok": bool(root_res.get("ok") and use_res.get("ok")),
             "skills": root_res.get("rows", []),
@@ -270,37 +319,46 @@ class BigQueryToolKit:
         """Search AGENTS.DBT_MODEL, DBT_COLUMN, and DBT_DEPENDENCY for schema and lineage."""
         if not self.enable_agents:
             return {"ok": False, "error": "AGENTS dataset is disabled in this mode."}
-        kw = table_or_keyword.replace("'", "''").strip().lower()
+        kw = table_or_keyword.strip().lower()
+        params = [
+            bigquery.ScalarQueryParameter("kw_pattern", "STRING", f"%{_escape_like(kw)}%"),
+        ]
         model_sql = (
             f"SELECT unique_id, name, schema, description, materialization, tags, "
             f"TO_JSON_STRING(meta) AS meta_json "
             f"FROM `{self.project_id}.AGENTS.DBT_MODEL` "
-            f"WHERE LOWER(name) LIKE '%{kw}%' "
-            f"   OR LOWER(unique_id) LIKE '%{kw}%' "
-            f"   OR LOWER(description) LIKE '%{kw}%' "
-            f"   OR EXISTS(SELECT 1 FROM UNNEST(tags) t WHERE LOWER(t) LIKE '%{kw}%') "
+            f"WHERE LOWER(name) LIKE @kw_pattern ESCAPE '\\\\' "
+            f"   OR LOWER(unique_id) LIKE @kw_pattern ESCAPE '\\\\' "
+            f"   OR LOWER(description) LIKE @kw_pattern ESCAPE '\\\\' "
+            f"   OR EXISTS(SELECT 1 FROM UNNEST(tags) t WHERE LOWER(t) LIKE @kw_pattern ESCAPE '\\\\') "
             f"ORDER BY unique_id LIMIT 20"
         )
         col_sql = (
             f"SELECT model_unique_id, column_name, data_type, description, is_nullable, "
             f"TO_JSON_STRING(meta) AS meta_json "
             f"FROM `{self.project_id}.AGENTS.DBT_COLUMN` "
-            f"WHERE LOWER(model_unique_id) LIKE '%{kw}%' "
-            f"   OR LOWER(column_name) LIKE '%{kw}%' "
-            f"   OR LOWER(description) LIKE '%{kw}%' "
+            f"WHERE LOWER(model_unique_id) LIKE @kw_pattern ESCAPE '\\\\' "
+            f"   OR LOWER(column_name) LIKE @kw_pattern ESCAPE '\\\\' "
+            f"   OR LOWER(description) LIKE @kw_pattern ESCAPE '\\\\' "
             f"ORDER BY model_unique_id, column_name LIMIT 60"
         )
         dep_sql = (
             f"SELECT model_unique_id, depends_on_unique_id, dependency_type, "
             f"TO_JSON_STRING(meta) AS meta_json "
             f"FROM `{self.project_id}.AGENTS.DBT_DEPENDENCY` "
-            f"WHERE LOWER(model_unique_id) LIKE '%{kw}%' "
-            f"   OR LOWER(depends_on_unique_id) LIKE '%{kw}%' "
+            f"WHERE LOWER(model_unique_id) LIKE @kw_pattern ESCAPE '\\\\' "
+            f"   OR LOWER(depends_on_unique_id) LIKE @kw_pattern ESCAPE '\\\\' "
             f"ORDER BY model_unique_id, depends_on_unique_id LIMIT 40"
         )
-        models = self.execute_query(model_sql, tool_name="search_agents_catalog")
-        cols = self.execute_query(col_sql, tool_name="search_agents_catalog")
-        deps = self.execute_query(dep_sql, tool_name="search_agents_catalog")
+        models = self.execute_query(
+            model_sql, tool_name="search_agents_catalog", query_parameters=params
+        )
+        cols = self.execute_query(
+            col_sql, tool_name="search_agents_catalog", query_parameters=params
+        )
+        deps = self.execute_query(
+            dep_sql, tool_name="search_agents_catalog", query_parameters=params
+        )
         return {
             "ok": bool(models.get("ok") and cols.get("ok") and deps.get("ok")),
             "models": models.get("rows", []),

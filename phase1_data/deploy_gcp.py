@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -358,6 +359,31 @@ def _run_live_smoke_tests(
     }
 
 
+def _run_dbt_bigquery_build(project_id: str, bq_location: str) -> None:
+    """Materialize guoglestore_mart via isolated dbt-bigquery (avoids google-genai<3 conflict)."""
+    repo_root = Path(__file__).resolve().parent.parent
+    dbt_dir = repo_root / "dbt_project"
+    env = os.environ.copy()
+    env["GOOGLE_CLOUD_PROJECT"] = project_id
+    env["BQ_LOCATION"] = bq_location
+    cmd = [
+        "uvx",
+        "--from",
+        "dbt-core==1.12.8",
+        "--with",
+        "dbt-bigquery==1.12.5",
+        "dbt",
+        "build",
+        "--project-dir",
+        str(dbt_dir),
+        "--profiles-dir",
+        str(dbt_dir),
+        "--target",
+        "bigquery",
+    ]
+    subprocess.run(cmd, cwd=repo_root, env=env, check=True)
+
+
 def deploy_phase1(
     *,
     project_id: str,
@@ -366,6 +392,7 @@ def deploy_phase1(
     bq_location: str,
     work_dir: Path,
     okf_dir: Path,
+    run_dbt: bool = False,
 ) -> dict[str, Any]:
     """Generate data, validate OKF, deploy BigQuery/GCS assets, and run live smoke tests."""
     dataset = generate_dataset(seed=SEED)
@@ -396,12 +423,15 @@ def deploy_phase1(
             schema,
         )
 
-    _load_csv_to_bq(
-        bq_client,
-        csv_dir / "mart_retail_net_revenue_monthly.csv",
-        f"{project_id}.guoglestore_mart.mart_retail_net_revenue_monthly",
-        MART_SCHEMA,
-    )
+    if run_dbt:
+        _run_dbt_bigquery_build(project_id=project_id, bq_location=bq_location)
+    else:
+        _load_csv_to_bq(
+            bq_client,
+            csv_dir / "mart_retail_net_revenue_monthly.csv",
+            f"{project_id}.guoglestore_mart.mart_retail_net_revenue_monthly",
+            MART_SCHEMA,
+        )
 
     agents_counts = sync_agents_to_bigquery(project_id=project_id, location=bq_location)
     uploaded_blobs = _upload_gcs_assets(
@@ -459,6 +489,11 @@ def main() -> None:
         default=Path("okf_bundle"),
         help="Path to the OKF v0.3 bundle directory.",
     )
+    parser.add_argument(
+        "--run-dbt",
+        action="store_true",
+        help="Build guoglestore_mart via isolated dbt-bigquery instead of fast-path CSV bootstrap.",
+    )
     args = parser.parse_args()
 
     if not args.project or not args.bucket:
@@ -473,6 +508,7 @@ def main() -> None:
         bq_location=args.bq_location,
         work_dir=args.work_dir,
         okf_dir=args.okf_dir,
+        run_dbt=args.run_dbt,
     )
     sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
 

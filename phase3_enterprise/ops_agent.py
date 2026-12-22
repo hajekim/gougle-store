@@ -145,9 +145,45 @@ class OpsAgentResponse(BaseModel):
     )
 
 
-def load_ops_okf_documents() -> list[dict[str, Any]]:
-    """Return OKF v0.3 manifest documents scoped to MD/QA or VIP CS Ops LoB."""
-    manifest = json.loads(OKF_MANIFEST_PATH.read_text(encoding="utf-8"))
+def _resolve_gcs_okf_config(
+    bucket_name: str | None = None,
+    prefix: str | None = None,
+) -> tuple[str, str]:
+    resolved_bucket = (
+        bucket_name
+        if bucket_name is not None
+        else (os.environ.get("GUOGLESTORE_BUCKET", "") if os.environ.get("GUOGLESTORE_LIVE_MODE", "").strip() == "1" else "")
+    )
+    resolved_prefix = (
+        prefix
+        if prefix is not None
+        else os.environ.get("GUOGLESTORE_GCS_PREFIX", "guoglestore-demo")
+    )
+    return resolved_bucket.strip(), resolved_prefix.strip("/")
+
+
+def _read_gcs_text(bucket_name: str, blob_path: str) -> str:
+    from google.cloud import storage
+
+    client = storage.Client(project=os.environ.get("GOOGLE_CLOUD_PROJECT") or None)
+    return client.bucket(bucket_name).blob(blob_path).download_as_text(encoding="utf-8")
+
+
+def load_ops_okf_documents(
+    *,
+    bucket_name: str | None = None,
+    prefix: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return OKF v0.3 manifest documents scoped to MD/QA or VIP CS Ops LoB.
+
+    Reads from GCS when live mode + GUOGLESTORE_BUCKET (or explicit bucket_name) is set,
+    and falls back to the local generated/okf_manifest.json for zero-billing runs.
+    """
+    gcs_bucket, gcs_prefix = _resolve_gcs_okf_config(bucket_name, prefix)
+    if gcs_bucket:
+        manifest = json.loads(_read_gcs_text(gcs_bucket, f"{gcs_prefix}/okf_manifest.json"))
+    else:
+        manifest = json.loads(OKF_MANIFEST_PATH.read_text(encoding="utf-8"))
     docs = manifest.get("documents") or []
     return [
         doc
@@ -244,11 +280,17 @@ class OpsToolKit:
                 },
                 ensure_ascii=False,
             )
+        gcs_bucket, gcs_prefix = _resolve_gcs_okf_config()
+        if gcs_bucket:
+            content = _read_gcs_text(gcs_bucket, f"{gcs_prefix}/okf_bundle/{normalized}")
+            self.policy_reads.append(normalized)
+            self.tool_events.append({"tool": "read_ops_okf_policy", "doc_path": normalized, "source": "gcs"})
+            return content
         full_path = (OKF_BUNDLE_DIR / normalized).resolve()
         if OKF_BUNDLE_DIR.resolve() not in full_path.parents or not full_path.is_file():
             raise FileNotFoundError(f"OKF policy file missing: {normalized}")
         self.policy_reads.append(normalized)
-        self.tool_events.append({"tool": "read_ops_okf_policy", "doc_path": normalized})
+        self.tool_events.append({"tool": "read_ops_okf_policy", "doc_path": normalized, "source": "local"})
         return full_path.read_text(encoding="utf-8")
 
     def propose_settlement_hold_tool(

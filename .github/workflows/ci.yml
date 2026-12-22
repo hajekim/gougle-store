@@ -1,0 +1,42 @@
+name: Zero-Billing CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify-local-pipeline:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+
+      - name: Create venv and install project with dbt-local
+        run: |
+          uv venv --python 3.13 .venv
+          uv pip install --python .venv/bin/python -e ".[dbt-local]"
+
+      - name: Generate deterministic Phase 1 dataset
+        run: .venv/bin/python phase1_data/generate_data.py --out-dir generated
+
+      - name: Build mart and run 86 dbt data tests on DuckDB
+        run: .venv/bin/dbt build --project-dir dbt_project --profiles-dir dbt_project --target duckdb
+
+      - name: Validate OKF v0.3 bundle and emit manifest
+        run: |
+          .venv/bin/python phase1_data/validate_okf.py okf_bundle \
+            --require-all-tiers \
+            --manifest-out generated/okf_manifest.json
+
+      - name: Export BigQuery AGENTS JSONL from dbt manifest.json
+        run: .venv/bin/python phase1_data/sync_agents_schema.py --dry-run-dir generated/agents_jsonl
+
+      - name: Run full zero-billing pytest suite
+        run: .venv/bin/python -m pytest tests/ -v

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextvars
+import hashlib
 import inspect
 import json
 import os
@@ -254,8 +255,8 @@ def _extract_idempotency_key(text: str, prefix: str) -> str:
     match = re.search(r"idempotency_key[=:\s]+([A-Za-z0-9._-]+)", text)
     if match:
         return match.group(1)
-    digest = abs(hash(text)) % 10**10
-    return f"{prefix}-{digest:010d}"
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    return f"{prefix}-{digest}"
 
 
 class GuogleStoreA2AExecutor(AgentExecutor):
@@ -435,12 +436,29 @@ class GuogleStoreA2AExecutor(AgentExecutor):
         raise NotImplementedError("Task cancellation is not enabled on this local A2A server.")
 
 
-async def _read_asgi_body(receive: Callable[[], Awaitable[dict[str, Any]]]) -> bytes:
+MAX_REQUEST_BODY_BYTES = 1_048_576
+
+
+class PayloadTooLargeError(ValueError):
+    """Raised when an incoming ASGI request body exceeds MAX_REQUEST_BODY_BYTES."""
+
+
+async def _read_asgi_body(
+    receive: Callable[[], Awaitable[dict[str, Any]]],
+    *,
+    max_bytes: int = MAX_REQUEST_BODY_BYTES,
+) -> bytes:
     chunks: list[bytes] = []
+    total = 0
     while True:
         event = await receive()
         body = event.get("body", b"")
         if body:
+            total += len(body)
+            if total > max_bytes:
+                raise PayloadTooLargeError(
+                    f"Request body exceeds limit of {max_bytes} bytes."
+                )
             chunks.append(body)
         if not event.get("more_body", False):
             break
@@ -720,7 +738,11 @@ def create_a2a_asgi_app(
             return
 
         if method == "POST" and path in ("/message:send", "/v1/message:send"):
-            raw_body = await _read_asgi_body(receive)
+            try:
+                raw_body = await _read_asgi_body(receive)
+            except PayloadTooLargeError as exc:
+                await _send_json_response(send, 413, {"error": str(exc)})
+                return
             trace_id = _extract_trace_id(scope)
             try:
                 body = json.loads(raw_body.decode("utf-8"))
@@ -732,7 +754,11 @@ def create_a2a_asgi_app(
             return
 
         if method == "POST" and path in ("/", "/rpc"):
-            raw_body = await _read_asgi_body(receive)
+            try:
+                raw_body = await _read_asgi_body(receive)
+            except PayloadTooLargeError as exc:
+                await _send_json_response(send, 413, {"error": str(exc)})
+                return
             trace_id = _extract_trace_id(scope)
             try:
                 rpc_req = json.loads(raw_body.decode("utf-8"))
