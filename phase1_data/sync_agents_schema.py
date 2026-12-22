@@ -1,383 +1,230 @@
-"""Populate BigQuery AGENTS dataset (dbt-labs/agents_schema) or export local JSONL."""
+"""Populate BigQuery AGENTS dataset (dbt-labs/agents_schema) from dbt manifest.json."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
-SKILL_CONTENT = """# GuogleStore Retail SQL Analyst Skill
+import yaml
 
-## Mandatory Rules
-1. Timezone: Always truncate order dates in KST (`DATE_TRUNC(DATE(ordered_at, 'Asia/Seoul'), MONTH)`).
-2. Internal QA Exclusion: Always join `guoglestore_raw.raw_customers` and filter `is_internal_test = FALSE`.
-3. PG Webhook Deduplication: `guoglestore_raw.raw_orders` is an append-only webhook log (Aug 15, 2026 `own_app` incident). Deduplicate BEFORE joining `raw_order_items`:
-   ```sql
-   WITH deduped_orders AS (
-     SELECT *
-     FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`
-     QUALIFY ROW_NUMBER() OVER (
-       PARTITION BY order_id
-       ORDER BY updated_at DESC, order_event_id DESC
-     ) = 1
-   )
-   ```
-4. Mart-First Rule: Use `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly` for monthly/channel/category_l1 GMV and Net Recognized Revenue. Drill down to `deduped_orders JOIN raw_order_items` only for SKU, payment_method, supplier, or company-wide distinct customer counts.
-5. Non-Additive Warning: NEVER run `SUM(distinct_customers)` on `mart_retail_net_revenue_monthly`. Recount `COUNT(DISTINCT customer_id)` from deduped raw tables.
-6. Korean VAT Act Art. 29(5) Formulas (all `*_krw` raw amounts are VAT 10% inclusive INT64):
-   - GMV (payment month KST): `order_status IN ('paid', 'confirmed') AND item_status != 'canceled'` -> `SUM(item_gross_krw)`.
-   - Order-month recognized supply: `item_status IN ('confirmed', 'returned')` -> `ROUND((item_gross_krw - item_company_coupon_krw) / 1.1)` (do NOT deduct `item_platform_coupon_krw`).
-   - Completed refund supply (`completed_date` month): `refund_status = 'completed'` -> `ROUND(refund_amount_krw / 1.1)`.
-   - Net Recognized Revenue: Aggregate order-month recognized supply and refund-month supply separately, then `UNION ALL` and `GROUP BY (revenue_month, channel_id, category_l1)`.
-7. Lowercase Enums: All enum columns use lowercase values (`own_app`, `naver_smartstore`, `offline_store`, `electronics`, `living`, `beauty`, `vip`, `gold`, `silver`, `tosspay`, `naverpay`, `kakaopay`, `card`, `paid`, `confirmed`, `canceled`, `returned`, `defective`, `change_of_mind`, `shipping_delay`, `completed`, `pending`, `rejected`, `high`, `medium`, `low`).
-"""
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_MANIFEST_PATH = REPO_ROOT / "dbt_project" / "target" / "manifest.json"
+DEFAULT_SKILL_PATH = REPO_ROOT / "dbt_project" / "agents" / "guoglestore_retail_analyst.md"
+
+_SOURCE_REF_RE = re.compile(r"source\(\s*['\"]([^'\"]+)['\"]\s*,\s*['\"]([^'\"]+)['\"]\s*\)")
 
 
-def build_agents_records(project_id: str = "<PROJECT_ID>") -> dict[str, list[dict[str, Any]]]:
-    """Build deterministic records for the 5 BigQuery AGENTS schema tables."""
-    skill_text = SKILL_CONTENT.replace("<PROJECT_ID>", project_id)
+def _parse_frontmatter_markdown(path: Path) -> tuple[dict[str, Any], str]:
+    """Parse a Markdown document with YAML frontmatter."""
+    if not path.is_file():
+        raise FileNotFoundError(f"Agent skill document not found: {path}")
+    raw = path.read_text(encoding="utf-8")
+    if not raw.startswith("---\n"):
+        raise ValueError(f"Missing YAML frontmatter in skill document: {path}")
+    end_idx = raw.find("\n---\n", 4)
+    if end_idx == -1:
+        raise ValueError(f"Unterminated YAML frontmatter in skill document: {path}")
+    fm = yaml.safe_load(raw[4:end_idx]) or {}
+    body = raw[end_idx + 5 :].strip()
+    return fm, body
+
+
+def _clean_meta(raw_meta: dict[str, Any] | None) -> dict[str, Any]:
+    """Drop adapter-local DuckDB keys before publishing to AGENTS metadata tables."""
+    return {k: v for k, v in (raw_meta or {}).items() if k != "external_location"}
+
+
+def _extract_not_null_columns(nodes: dict[str, Any]) -> set[tuple[str, str]]:
+    """Collect (model_or_source_unique_id, column_name) pairs covered by dbt not_null tests."""
+    covered: set[tuple[str, str]] = set()
+    for node in nodes.values():
+        if node.get("resource_type") != "test":
+            continue
+        meta = node.get("test_metadata") or {}
+        if meta.get("name") != "not_null":
+            continue
+        col_name = node.get("column_name") or (meta.get("kwargs") or {}).get("column_name")
+        attached = node.get("attached_node")
+        if attached and col_name:
+            covered.add((attached, col_name))
+            continue
+        dep_nodes = (node.get("depends_on") or {}).get("nodes") or []
+        if len(dep_nodes) == 1 and col_name:
+            covered.add((dep_nodes[0], col_name))
+    return covered
+
+
+def _extract_fk_edges(nodes: dict[str, Any], source_index: dict[tuple[str, str], str]) -> list[dict[str, Any]]:
+    """Extract foreign_key lineage edges from dbt relationships tests."""
+    edges: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for node in nodes.values():
+        if node.get("resource_type") != "test":
+            continue
+        tmeta = node.get("test_metadata") or {}
+        if tmeta.get("name") != "relationships":
+            continue
+        kwargs = tmeta.get("kwargs") or {}
+        col_name = node.get("column_name") or kwargs.get("column_name") or ""
+        to_expr = str(kwargs.get("to", ""))
+        dep_nodes = list((node.get("depends_on") or {}).get("nodes") or [])
+
+        to_match = _SOURCE_REF_RE.search(to_expr)
+        parent_uid = source_index.get((to_match.group(1), to_match.group(2))) if to_match else None
+        child_uid = node.get("attached_node")
+        if not child_uid:
+            model_match = _SOURCE_REF_RE.search(str(kwargs.get("model", "")))
+            if model_match:
+                child_uid = source_index.get((model_match.group(1), model_match.group(2)))
+        if not child_uid and parent_uid:
+            others = [uid for uid in dep_nodes if uid != parent_uid]
+            child_uid = others[0] if others else None
+
+        if child_uid and parent_uid and (child_uid, parent_uid, col_name) not in seen:
+            seen.add((child_uid, parent_uid, col_name))
+            edges.append(
+                {
+                    "model_unique_id": child_uid,
+                    "depends_on_unique_id": parent_uid,
+                    "dependency_type": "foreign_key",
+                    "meta": {"join_key": col_name, "enforced_by": "dbt_relationships_test"},
+                }
+            )
+    edges.sort(key=lambda r: (r["model_unique_id"], r["depends_on_unique_id"]))
+    return edges
+
+
+def build_agents_records(
+    project_id: str = "<PROJECT_ID>",
+    manifest_path: Path = DEFAULT_MANIFEST_PATH,
+    skill_path: Path = DEFAULT_SKILL_PATH,
+) -> dict[str, list[dict[str, Any]]]:
+    """Build deterministic records for the 5 BigQuery AGENTS schema tables from dbt manifest.json."""
+    if not manifest_path.is_file():
+        raise FileNotFoundError(
+            f"dbt manifest not found at {manifest_path}. "
+            "Run `dbt build --project-dir dbt_project --profiles-dir dbt_project --target duckdb` "
+            "(or `dbt parse`) first."
+        )
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    fm, skill_body = _parse_frontmatter_markdown(skill_path)
+    skill_text = skill_body.replace("<PROJECT_ID>", project_id)
+    skill_name = str(fm["skill_name"])
 
     root_rows: list[dict[str, Any]] = [
         {
-            "name": "skill/guoglestore-retail-analyst",
-            "type": "skill",
-            "description": "Official SQL and Korean retail accounting skill for GuogleStore BigQuery datasets.",
-            "content": skill_text.strip(),
-            "meta": {
-                "owner": "retail-data-team",
-                "object_type": "skill",
-                "version": "1.0.0",
-                "approval_authority": "재무총괄(Finance Controller)",
-            },
+            "name": skill_name,
+            "type": str(fm.get("skill_type", "skill")),
+            "description": str(fm["skill_description"]),
+            "content": skill_text,
+            "meta": dict(fm.get("skill_meta") or {}),
         },
         {
-            "name": "catalog/guoglestore-datasets",
-            "type": "catalog_index",
-            "description": "Catalog entrypoint covering guoglestore_raw (7 sources) and guoglestore_mart (1 mart).",
-            "content": (
-                "Inspect AGENTS.DBT_MODEL, AGENTS.DBT_COLUMN, and AGENTS.DBT_DEPENDENCY "
-                "for table grain, primary keys, lineage, and lowercase enum contracts."
-            ),
-            "meta": {
-                "owner": "retail-data-team",
-                "object_type": "catalog_index",
-                "datasets": ["guoglestore_raw", "guoglestore_mart"],
-            },
+            "name": str(fm["catalog_name"]),
+            "type": str(fm.get("catalog_type", "catalog_index")),
+            "description": str(fm["catalog_description"]),
+            "content": str(fm["catalog_content"]),
+            "meta": dict(fm.get("catalog_meta") or {}),
         },
     ]
 
-    model_rows: list[dict[str, Any]] = [
-        {
-            "unique_id": "source.guoglestore.raw_stores_channels",
-            "name": "raw_stores_channels",
-            "database": project_id,
-            "schema": "guoglestore_raw",
-            "alias": "raw_stores_channels",
-            "description": "Master table of GuogleStore online and offline sales channels.",
-            "materialization": "source",
-            "tags": ["raw", "channel", "master"],
-            "meta": {
-                "owner": "retail-data-team",
-                "grain": "1 row per sales channel (channel_id)",
-                "resource_type": "source",
-                "object_type": "table",
-                "primary_key": ["channel_id"],
-            },
-        },
-        {
-            "unique_id": "source.guoglestore.raw_suppliers",
-            "name": "raw_suppliers",
-            "database": project_id,
-            "schema": "guoglestore_raw",
-            "alias": "raw_suppliers",
-            "description": "3-level supplier hierarchy (holding -> subsidiary -> oem) with sibling subsidiaries for Blast Radius analysis.",
-            "materialization": "source",
-            "tags": ["raw", "supplier", "hierarchy"],
-            "meta": {
-                "owner": "supply-chain-md",
-                "grain": "1 row per supplier entity (supplier_id)",
-                "resource_type": "source",
-                "object_type": "table",
-                "primary_key": ["supplier_id"],
-            },
-        },
-        {
-            "unique_id": "source.guoglestore.raw_products",
-            "name": "raw_products",
-            "database": project_id,
-            "schema": "guoglestore_raw",
-            "alias": "raw_products",
-            "description": "Product SKU catalog linked to suppliers and L1/L2 retail categories.",
-            "materialization": "source",
-            "tags": ["raw", "product", "sku"],
-            "meta": {
-                "owner": "supply-chain-md",
-                "grain": "1 row per SKU (sku_id)",
-                "resource_type": "source",
-                "object_type": "table",
-                "primary_key": ["sku_id"],
-            },
-        },
-        {
-            "unique_id": "source.guoglestore.raw_customers",
-            "name": "raw_customers",
-            "database": project_id,
-            "schema": "guoglestore_raw",
-            "alias": "raw_customers",
-            "description": "Customer master including membership_tier and is_internal_test QA flag.",
-            "materialization": "source",
-            "tags": ["raw", "customer", "pii_masked"],
-            "meta": {
-                "owner": "crm-team",
-                "grain": "1 row per customer (customer_id)",
-                "resource_type": "source",
-                "object_type": "table",
-                "primary_key": ["customer_id"],
-            },
-        },
-        {
-            "unique_id": "source.guoglestore.raw_orders",
-            "name": "raw_orders",
-            "database": project_id,
-            "schema": "guoglestore_raw",
-            "alias": "raw_orders",
-            "description": "Append-only PG webhook order log. Contains duplicate order_id rows on 2026-08-15 (own_app); MUST deduplicate by QUALIFY ROW_NUMBER() before joining raw_order_items.",
-            "materialization": "source",
-            "tags": ["raw", "orders", "pg_webhook", "dedupe_required"],
-            "meta": {
-                "owner": "commerce-platform",
-                "grain": "1 row per PG webhook event (order_event_id); deduplicate on order_id",
-                "resource_type": "source",
-                "object_type": "table",
-                "primary_key": ["order_event_id"],
-            },
-        },
-        {
-            "unique_id": "source.guoglestore.raw_order_items",
-            "name": "raw_order_items",
-            "database": project_id,
-            "schema": "guoglestore_raw",
-            "alias": "raw_order_items",
-            "description": "Order line items with exact proration matching raw_orders header totals and partial cancellation status.",
-            "materialization": "source",
-            "tags": ["raw", "orders", "line_item"],
-            "meta": {
-                "owner": "commerce-platform",
-                "grain": "1 row per order line item (order_item_id)",
-                "resource_type": "source",
-                "object_type": "table",
-                "primary_key": ["order_item_id"],
-            },
-        },
-        {
-            "unique_id": "source.guoglestore.raw_returns_claims",
-            "name": "raw_returns_claims",
-            "database": project_id,
-            "schema": "guoglestore_raw",
-            "alias": "raw_returns_claims",
-            "description": "Return and CS claim events at line-item grain. Refund deduction applies only when refund_status = 'completed' in completed_date month.",
-            "materialization": "source",
-            "tags": ["raw", "returns", "claims"],
-            "meta": {
-                "owner": "cs-operations",
-                "grain": "1 row per return claim (return_id)",
-                "resource_type": "source",
-                "object_type": "table",
-                "primary_key": ["return_id"],
-            },
-        },
-        {
-            "unique_id": "model.guoglestore.mart_retail_net_revenue_monthly",
-            "name": "mart_retail_net_revenue_monthly",
-            "database": project_id,
-            "schema": "guoglestore_mart",
-            "alias": "mart_retail_net_revenue_monthly",
-            "description": "Official monthly GMV and Korean VAT Act Art. 29(5) Net Recognized Revenue mart in KST (Asia/Seoul) using UNION ALL refund-month attribution.",
-            "materialization": "table",
-            "tags": ["mart", "finance", "certified"],
-            "meta": {
-                "owner": "finance-analytics",
-                "grain": "1 row per (revenue_month, channel_id, category_l1)",
-                "resource_type": "model",
-                "object_type": "table",
-                "primary_key": ["revenue_month", "channel_id", "category_l1"],
-            },
-        },
-    ]
+    nodes: dict[str, Any] = manifest.get("nodes") or {}
+    sources: dict[str, Any] = manifest.get("sources") or {}
+    not_null_cols = _extract_not_null_columns(nodes)
 
-    column_specs: dict[str, list[tuple[str, str, str, bool]]] = {
-        "source.guoglestore.raw_stores_channels": [
-            ("channel_id", "STRING", "Primary key channel identifier (own_app, naver_smartstore, offline_gangnam, offline_seongsu, offline_pangyo, offline_centum).", False),
-            ("channel_name", "STRING", "Korean display name of the sales channel.", False),
-            ("channel_type", "STRING", "Lowercase enum: own_app, naver_smartstore, offline_store.", False),
-            ("region", "STRING", "Lowercase store region: seoul_gangnam, seoul_seongsu, gyeonggi_pangyo, busan_centum, online_kr.", False),
-            ("opened_date", "DATE", "Store or channel launch date.", False),
-        ],
-        "source.guoglestore.raw_suppliers": [
-            ("supplier_id", "STRING", "Primary key supplier identifier.", False),
-            ("parent_supplier_id", "STRING", "Parent supplier_id for 3-level hierarchy (NULL/empty for holding group).", True),
-            ("supplier_name", "STRING", "Korean supplier corporate name.", False),
-            ("owner_md", "STRING", "Responsible merchandiser identifier.", False),
-            ("tier", "STRING", "Lowercase enum: holding, subsidiary, oem.", False),
-        ],
-        "source.guoglestore.raw_products": [
-            ("sku_id", "STRING", "Primary key SKU identifier.", False),
-            ("supplier_id", "STRING", "Foreign key to raw_suppliers.supplier_id.", False),
-            ("product_name", "STRING", "Korean product display name.", False),
-            ("category_l1", "STRING", "Lowercase enum: electronics, living, beauty.", False),
-            ("category_l2", "STRING", "Lowercase sub-category name.", False),
-            ("list_price_krw", "INT64", "VAT-inclusive list price in KRW.", False),
-            ("cost_krw", "INT64", "Unit procurement cost in KRW.", False),
-            ("shared_component_id", "STRING", "Shared hardware component lot ID (e.g. COMP-BATT-L9 battery cell lot supplied by SUP-OEM-01; COMP-NONE if non-electronic).", False),
-        ],
-        "source.guoglestore.raw_customers": [
-            ("customer_id", "STRING", "Primary key customer identifier.", False),
-            ("membership_tier", "STRING", "Lowercase enum: vip, gold, silver.", False),
-            ("region", "STRING", "Lowercase customer region.", False),
-            ("is_internal_test", "BOOL", "TRUE for internal QA accounts; MUST filter is_internal_test = FALSE for business metrics.", False),
-            ("joined_at", "TIMESTAMP", "Customer signup timestamp (UTC).", False),
-        ],
-        "source.guoglestore.raw_orders": [
-            ("order_event_id", "STRING", "Primary key PG webhook event ID.", False),
-            ("order_id", "STRING", "Logical order ID. Deduplicate on order_id ordered by updated_at DESC, order_event_id DESC.", False),
-            ("customer_id", "STRING", "Foreign key to raw_customers.customer_id.", False),
-            ("channel_id", "STRING", "Foreign key to raw_stores_channels.channel_id.", False),
-            ("payment_method", "STRING", "Lowercase enum: tosspay, naverpay, kakaopay, card (offline_store never uses naverpay).", False),
-            ("order_status", "STRING", "Lowercase enum: paid, confirmed, canceled.", False),
-            ("gross_order_amount_krw", "INT64", "VAT-inclusive order gross total before coupons; equals SUM(item_gross_krw).", False),
-            ("company_coupon_krw", "INT64", "VAT-inclusive company-funded coupon discount; equals SUM(item_company_coupon_krw).", False),
-            ("platform_coupon_krw", "INT64", "VAT-inclusive platform-funded coupon (>0 only on naver_smartstore); equals SUM(item_platform_coupon_krw).", False),
-            ("customer_paid_krw", "INT64", "VAT-inclusive customer paid amount (= gross - company_coupon - platform_coupon).", False),
-            ("ordered_at", "TIMESTAMP", "Order placement timestamp (UTC). Convert to Asia/Seoul for monthly attribution.", False),
-            ("updated_at", "TIMESTAMP", "Webhook event update timestamp (UTC).", False),
-        ],
-        "source.guoglestore.raw_order_items": [
-            ("order_item_id", "STRING", "Primary key order line-item identifier.", False),
-            ("order_id", "STRING", "Foreign key to deduplicated raw_orders.order_id.", False),
-            ("sku_id", "STRING", "Foreign key to raw_products.sku_id.", False),
-            ("quantity", "INT64", "Ordered unit quantity.", False),
-            ("unit_price_krw", "INT64", "VAT-inclusive unit price in KRW.", False),
-            ("item_gross_krw", "INT64", "VAT-inclusive line gross amount (= unit_price_krw * quantity).", False),
-            ("item_company_coupon_krw", "INT64", "Prorated VAT-inclusive company-funded coupon (deducted before / 1.1).", False),
-            ("item_platform_coupon_krw", "INT64", "Prorated VAT-inclusive platform-funded coupon (naver_smartstore only; NOT deducted from revenue).", False),
-            ("item_status", "STRING", "Lowercase enum: paid, confirmed, canceled, returned (supports partial cancellation).", False),
-        ],
-        "source.guoglestore.raw_returns_claims": [
-            ("return_id", "STRING", "Primary key return claim identifier.", False),
-            ("order_item_id", "STRING", "Foreign key to raw_order_items.order_item_id.", False),
-            ("order_id", "STRING", "Foreign key to raw_orders.order_id.", False),
-            ("customer_id", "STRING", "Foreign key to raw_customers.customer_id.", False),
-            ("sku_id", "STRING", "Foreign key to raw_products.sku_id.", False),
-            ("return_reason", "STRING", "Lowercase enum: defective, change_of_mind, shipping_delay (offline_store never has shipping_delay).", False),
-            ("refund_status", "STRING", "Lowercase enum: completed, pending, rejected.", False),
-            ("refund_amount_krw", "INT64", "VAT-inclusive refund base (= item_gross_krw - item_company_coupon_krw).", False),
-            ("requested_at", "TIMESTAMP", "Return request timestamp (UTC).", False),
-            ("completed_date", "DATE", "Refund completion date in KST; non-null ONLY when refund_status = 'completed'.", True),
-            ("cs_ticket_id", "STRING", "Customer support ticket ID.", False),
-            ("claim_severity", "STRING", "Lowercase enum: high, medium, low.", False),
-        ],
-        "model.guoglestore.mart_retail_net_revenue_monthly": [
-            ("revenue_month", "DATE", "First day of KST (Asia/Seoul) accounting month.", False),
-            ("channel_id", "STRING", "Sales channel identifier (own_app, naver_smartstore, offline_gangnam, offline_seongsu, offline_pangyo, offline_centum).", False),
-            ("category_l1", "STRING", "Lowercase enum: electronics, living, beauty.", False),
-            ("distinct_customers", "INT64", "Non-additive distinct confirmed customer count from order-month CTE (NULL in refund CTE). NEVER aggregate with SUM(distinct_customers); recount COUNT(DISTINCT customer_id) from deduped raw tables.", True),
-            ("gmv_krw", "INT64", "VAT-inclusive Gross Merchandise Value in KRW (paid/confirmed orders, item_status != 'canceled').", False),
-            ("net_recognized_revenue_krw", "INT64", "VAT-excluded Net Recognized Revenue supply value in KRW (order-month recognized minus refund-month completed refund via UNION ALL).", False),
-            ("completed_refund_supply_krw", "INT64", "VAT-excluded completed refund supply value attributed to completed_date month.", False),
-            ("company_coupon_krw", "INT64", "VAT-inclusive company-funded coupon discount on confirmed/returned items.", False),
-        ],
-    }
-
+    model_rows: list[dict[str, Any]] = []
     column_rows: list[dict[str, Any]] = []
-    for model_uid, cols in column_specs.items():
-        for col_name, dtype, desc, is_nullable in cols:
+    dependency_rows: list[dict[str, Any]] = []
+    source_index: dict[tuple[str, str], str] = {}
+
+    for uid in sorted(sources):
+        src = sources[uid]
+        source_index[(src["source_name"], src["name"])] = uid
+        src_meta = _clean_meta(src.get("meta") or (src.get("config") or {}).get("meta"))
+        model_rows.append(
+            {
+                "unique_id": uid,
+                "name": src["name"],
+                "database": project_id,
+                "schema": src["schema"],
+                "alias": src.get("identifier") or src["name"],
+                "description": src.get("description") or "",
+                "materialization": "source",
+                "tags": sorted(set(src.get("tags") or [])),
+                "meta": src_meta,
+            }
+        )
+        for col_name, col in (src.get("columns") or {}).items():
+            col_meta = _clean_meta(col.get("meta") or (col.get("config") or {}).get("meta"))
+            is_nullable = bool(col_meta.get("is_nullable", (uid, col_name) not in not_null_cols))
             column_rows.append(
                 {
-                    "model_unique_id": model_uid,
+                    "model_unique_id": uid,
                     "column_name": col_name,
-                    "data_type": dtype,
-                    "description": desc,
+                    "data_type": col.get("data_type") or "STRING",
+                    "description": col.get("description") or "",
                     "is_nullable": is_nullable,
-                    "meta": {
-                        "non_additive": col_name == "distinct_customers",
-                    },
+                    "meta": {"non_additive": bool(col_meta.get("non_additive", False))},
                 }
             )
 
-    dependency_rows: list[dict[str, Any]] = [
-        {
-            "model_unique_id": "model.guoglestore.mart_retail_net_revenue_monthly",
-            "depends_on_unique_id": "source.guoglestore.raw_orders",
-            "dependency_type": "source",
-            "meta": {"dedupe_required": True},
-        },
-        {
-            "model_unique_id": "model.guoglestore.mart_retail_net_revenue_monthly",
-            "depends_on_unique_id": "source.guoglestore.raw_order_items",
-            "dependency_type": "source",
-            "meta": {"grain": "line_item"},
-        },
-        {
-            "model_unique_id": "model.guoglestore.mart_retail_net_revenue_monthly",
-            "depends_on_unique_id": "source.guoglestore.raw_returns_claims",
-            "dependency_type": "source",
-            "meta": {"attribution": "completed_date_month_union_all"},
-        },
-        {
-            "model_unique_id": "model.guoglestore.mart_retail_net_revenue_monthly",
-            "depends_on_unique_id": "source.guoglestore.raw_customers",
-            "dependency_type": "source",
-            "meta": {"filter": "is_internal_test = FALSE"},
-        },
-        {
-            "model_unique_id": "model.guoglestore.mart_retail_net_revenue_monthly",
-            "depends_on_unique_id": "source.guoglestore.raw_products",
-            "dependency_type": "source",
-            "meta": {"join_key": "sku_id"},
-        },
-        {
-            "model_unique_id": "source.guoglestore.raw_products",
-            "depends_on_unique_id": "source.guoglestore.raw_suppliers",
-            "dependency_type": "foreign_key",
-            "meta": {"join_key": "supplier_id"},
-        },
-        {
-            "model_unique_id": "source.guoglestore.raw_orders",
-            "depends_on_unique_id": "source.guoglestore.raw_stores_channels",
-            "dependency_type": "foreign_key",
-            "meta": {"join_key": "channel_id"},
-        },
-        {
-            "model_unique_id": "source.guoglestore.raw_orders",
-            "depends_on_unique_id": "source.guoglestore.raw_customers",
-            "dependency_type": "foreign_key",
-            "meta": {"join_key": "customer_id"},
-        },
-        {
-            "model_unique_id": "source.guoglestore.raw_order_items",
-            "depends_on_unique_id": "source.guoglestore.raw_orders",
-            "dependency_type": "foreign_key",
-            "meta": {"join_key": "order_id"},
-        },
-        {
-            "model_unique_id": "source.guoglestore.raw_order_items",
-            "depends_on_unique_id": "source.guoglestore.raw_products",
-            "dependency_type": "foreign_key",
-            "meta": {"join_key": "sku_id"},
-        },
-        {
-            "model_unique_id": "source.guoglestore.raw_returns_claims",
-            "depends_on_unique_id": "source.guoglestore.raw_order_items",
-            "dependency_type": "foreign_key",
-            "meta": {"join_key": "order_item_id"},
-        },
-    ]
+    for uid in sorted(nodes):
+        node = nodes[uid]
+        if node.get("resource_type") != "model":
+            continue
+        node_cfg = node.get("config") or {}
+        node_meta = _clean_meta(node.get("meta") or node_cfg.get("meta"))
+        model_rows.append(
+            {
+                "unique_id": uid,
+                "name": node["name"],
+                "database": project_id,
+                "schema": node["schema"],
+                "alias": node.get("alias") or node["name"],
+                "description": node.get("description") or "",
+                "materialization": node_cfg.get("materialized", "table"),
+                "tags": sorted(set(node.get("tags") or [])),
+                "meta": node_meta,
+            }
+        )
+        for col_name, col in (node.get("columns") or {}).items():
+            col_meta = _clean_meta(col.get("meta") or (col.get("config") or {}).get("meta"))
+            is_nullable = bool(col_meta.get("is_nullable", (uid, col_name) not in not_null_cols))
+            column_rows.append(
+                {
+                    "model_unique_id": uid,
+                    "column_name": col_name,
+                    "data_type": col.get("data_type") or "STRING",
+                    "description": col.get("description") or "",
+                    "is_nullable": is_nullable,
+                    "meta": {
+                        "non_additive": bool(
+                            col_meta.get("non_additive", col_name == "distinct_customers")
+                        )
+                    },
+                }
+            )
+        for dep_uid in sorted(set((node.get("depends_on") or {}).get("nodes") or [])):
+            dep_type = "source" if dep_uid.startswith("source.") else "model"
+            dependency_rows.append(
+                {
+                    "model_unique_id": uid,
+                    "depends_on_unique_id": dep_uid,
+                    "dependency_type": dep_type,
+                    "meta": {"extracted_from": "dbt_manifest_depends_on"},
+                }
+            )
+
+    dependency_rows.extend(_extract_fk_edges(nodes, source_index))
 
     skill_use_rows: list[dict[str, Any]] = [
         {
-            "skill_name": "skill/guoglestore-retail-analyst",
+            "skill_name": skill_name,
             "model_unique_id": row["unique_id"],
             "usage_notes": (
                 "Primary certified monthly revenue mart."
@@ -408,7 +255,12 @@ def export_agents_jsonl(records: dict[str, list[dict[str, Any]]], out_dir: Path)
                 handle.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
-def sync_agents_to_bigquery(project_id: str, location: str = "US") -> dict[str, int]:
+def sync_agents_to_bigquery(
+    project_id: str,
+    location: str = "US",
+    manifest_path: Path = DEFAULT_MANIFEST_PATH,
+    skill_path: Path = DEFAULT_SKILL_PATH,
+) -> dict[str, int]:
     """Create the AGENTS dataset and load all 5 uppercase tables with native JSON meta columns."""
     from google.cloud import bigquery
 
@@ -458,7 +310,11 @@ def sync_agents_to_bigquery(project_id: str, location: str = "US") -> dict[str, 
         ],
     }
 
-    records = build_agents_records(project_id=project_id)
+    records = build_agents_records(
+        project_id=project_id,
+        manifest_path=manifest_path,
+        skill_path=skill_path,
+    )
     counts: dict[str, int] = {}
     for table_name, rows in records.items():
         table_id = f"{project_id}.AGENTS.{table_name}"
@@ -474,12 +330,26 @@ def sync_agents_to_bigquery(project_id: str, location: str = "US") -> dict[str, 
 
 def main() -> None:
     """CLI entrypoint for exporting local AGENTS JSONL or syncing to BigQuery."""
-    parser = argparse.ArgumentParser(description="Sync GuogleStore AGENTS metadata schema.")
+    parser = argparse.ArgumentParser(
+        description="Sync GuogleStore AGENTS metadata schema from dbt manifest.json."
+    )
     parser.add_argument(
         "--dry-run-dir",
         type=Path,
         default=None,
         help="Export local JSONL files to this directory without calling BigQuery.",
+    )
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        default=DEFAULT_MANIFEST_PATH,
+        help="Path to dbt target/manifest.json.",
+    )
+    parser.add_argument(
+        "--skill",
+        type=Path,
+        default=DEFAULT_SKILL_PATH,
+        help="Path to Agent Skill Markdown file with YAML frontmatter.",
     )
     parser.add_argument(
         "--project",
@@ -496,13 +366,22 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.dry_run_dir is not None:
-        records = build_agents_records(project_id=args.project or "<PROJECT_ID>")
+        records = build_agents_records(
+            project_id=args.project or "<PROJECT_ID>",
+            manifest_path=args.manifest,
+            skill_path=args.skill,
+        )
         export_agents_jsonl(records, args.dry_run_dir)
         return
 
     if not args.project:
         raise ValueError("GOOGLE_CLOUD_PROJECT or --project is required when not using --dry-run-dir.")
-    sync_agents_to_bigquery(project_id=args.project, location=args.location)
+    sync_agents_to_bigquery(
+        project_id=args.project,
+        location=args.location,
+        manifest_path=args.manifest,
+        skill_path=args.skill,
+    )
 
 
 if __name__ == "__main__":

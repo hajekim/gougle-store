@@ -7,3 +7,8 @@ __pycache__/
 generated/
 .DS_Store
 *.log
+.venv-dbt-bq/
+dbt_project/target/
+dbt_project/logs/
+dbt_project/dbt_packages/
+dbt_project/*.duckdb*

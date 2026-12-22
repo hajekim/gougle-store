@@ -1,0 +1,62 @@
+version: 2
+
+models:
+  - name: mart_retail_net_revenue_monthly
+    description: "Official monthly GMV and Korean VAT Act Art. 29(5) Net Recognized Revenue mart in KST (Asia/Seoul) using UNION ALL refund-month attribution."
+    config:
+      tags: ["mart", "finance", "certified"]
+      meta:
+        owner: "finance-analytics"
+        grain: "1 row per (revenue_month, channel_id, category_l1)"
+        resource_type: "model"
+        object_type: "table"
+        primary_key: ["revenue_month", "channel_id", "category_l1"]
+    columns:
+      - name: revenue_month
+        data_type: DATE
+        description: "First day of KST (Asia/Seoul) accounting month."
+        data_tests:
+          - not_null
+      - name: channel_id
+        data_type: STRING
+        description: "Sales channel identifier (own_app, naver_smartstore, offline_gangnam, offline_seongsu, offline_pangyo, offline_centum)."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["own_app", "naver_smartstore", "offline_gangnam", "offline_seongsu", "offline_pangyo", "offline_centum"]
+      - name: category_l1
+        data_type: STRING
+        description: "Lowercase enum: electronics, living, beauty."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["electronics", "living", "beauty"]
+      - name: distinct_customers
+        data_type: INT64
+        description: "Non-additive distinct confirmed customer count from order-month CTE (NULL in refund CTE). NEVER aggregate with SUM(distinct_customers); recount COUNT(DISTINCT customer_id) from deduped raw tables."
+        config:
+          meta:
+            is_nullable: true
+            non_additive: true
+      - name: gmv_krw
+        data_type: INT64
+        description: "VAT-inclusive Gross Merchandise Value in KRW (paid/confirmed orders, item_status != 'canceled')."
+        data_tests:
+          - not_null
+      - name: net_recognized_revenue_krw
+        data_type: INT64
+        description: "VAT-excluded Net Recognized Revenue supply value in KRW (order-month recognized minus refund-month completed refund via UNION ALL)."
+        data_tests:
+          - not_null
+      - name: completed_refund_supply_krw
+        data_type: INT64
+        description: "VAT-excluded completed refund supply value attributed to completed_date month."
+        data_tests:
+          - not_null
+      - name: company_coupon_krw
+        data_type: INT64
+        description: "VAT-inclusive company-funded coupon discount on confirmed/returned items."
+        data_tests:
+          - not_null

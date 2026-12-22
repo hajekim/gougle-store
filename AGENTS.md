@@ -4,7 +4,8 @@
 
 ### Phase 1 — Structured Data (`BigQuery AGENTS`) & Unstructured Knowledge (`OKF v0.3`)
 - `phase1_data/generate_data.py`: Deterministic (`SEED = 20260815`) generator for GuogleStore Korean Retail CSVs (Jan–Sep 2026, `Asia/Seoul`), 5 raw Markdown policy/incident docs, and `expected_ground_truth.json`.
-- `phase1_data/sync_agents_schema.py`: Populates BigQuery `AGENTS` dataset (`ROOT`, `SKILL_USE`, `DBT_MODEL`, `DBT_COLUMN`, `DBT_DEPENDENCY`) or writes local JSONL via `--dry-run-dir`. Pass Python `dict` directly for native BigQuery `JSON` `meta` fields (never `json.dumps`).
+- `dbt_project/`: Real `dbt-core==1.12.8` project (`dbt_project.yml`, `profiles.yml` dual targets `duckdb`/`bigquery`, `macros/sql_dialect.sql`, `models/sources.yml` with 7 sources / 56 cols / 6 `relationships` FK tests, `models/marts/mart_retail_net_revenue_monthly.sql` + `schema.yml`, `agents/guoglestore_retail_analyst.md`). Local zero-billing via `.[dbt-local]` (`dbt-duckdb==1.12.0`); live BigQuery via isolated `uvx --from dbt-core==1.12.8 --with dbt-bigquery==1.12.5 dbt build --target bigquery` (`dbt-bigquery` requires `google-genai<3.0.0`).
+- `phase1_data/sync_agents_schema.py`: Pure-stdlib/PyYAML parser reading `dbt_project/target/manifest.json` + `dbt_project/agents/guoglestore_retail_analyst.md` to populate BigQuery `AGENTS` dataset (`ROOT`, `SKILL_USE`, `DBT_MODEL`, `DBT_COLUMN`, `DBT_DEPENDENCY`) or write local JSONL via `--dry-run-dir`. Pass Python `dict` directly for native BigQuery `JSON` `meta` fields (never `json.dumps`).
 - `phase1_data/validate_okf.py`: Validates an OKF v0.3 directory (`okf_version: "0.3"`, lifecycle fields, 3-tier trust via `verified.at >= generated.at`, footnote cross-checks, newest-first `log.md`) and writes `okf_manifest.json` via `--manifest-out`. Default mode is production-safe; pass `--require-all-tiers` for demo/eval checks.
 - `phase1_data/deploy_gcp.py`: End-to-end Google Cloud deployer and live smoke test runner (BigQuery + Cloud Storage). Reads `GOOGLE_CLOUD_PROJECT` and `GUOGLESTORE_BUCKET` from env vars or CLI flags.
 - `okf_bundle/`: 15-file OKF v0.3 curated knowledge bundle (**10 concept docs + 5 navigation files** = 15 files; `index.md`, `log.md`, `metrics/`, `tables/`, `policies/`), carrying `lob_scope` metadata including 2 Ops policies (`policies/supply-recall-settlement-hold.md` and `policies/vip-compensation-coupon.md`).
@@ -27,7 +28,8 @@
 - `phase3_enterprise/action_subgraph.py`: CQRS Write Plane (`propose_settlement_hold`, `propose_vip_coupon` -> `PENDING_APPROVAL` only) + LangGraph `interrupt()` HITL approval gate + non-LLM deterministic executor (`APPROVED_EXECUTED` / `REJECTED`), backed by live Spanner OLTP `ActionProposals` (`SpannerActionProposalStore`) with a thread-safe local SQLite fallback (`ActionProposalStore`), enforcing Approver RBAC (`APPROVER_ROLES_BY_ACTION`), policy caps (`50,000,000 KRW` hold / `50,000 KRW` VIP coupon), and `policy_ref` / `trace_id` audit fields. Never import BigQuery clients here.
 - `eval/routing_queries.yaml` (10), `eval/lob_ops_queries.yaml` (6), `eval/run_lob_eval.py` (`--mode local|live`), `eval/results/exp3_lob_routing_ops.json`, & `eval/results/lob_eval_summary.md`: Exp 3 Cross-LoB Router & Ops LoB evaluation suite (live 3-tier Gemini results: `gemini-4-hydrogen` Exp 3A **10/10** `4.03s` `USD 0.026`, `gemini-4-neon` Exp 3B **6/6** `27.28s` `USD 0.097` / **0.0% Unauthorized Write**, combined `USD 0.12`).
 
-### Tests (41 Zero-Billing Unit Tests)
+### Tests (42 Zero-Billing Unit Tests)
+- `tests/test_dbt_parity.py` (1 test): Runs `dbt build --target duckdb` (1 model + 86 data tests), verifies `±0 KRW` / 160-row exact parity against `generate_data.py`, and verifies `manifest.json` -> `AGENTS` invariants (8 models, 64 cols, 11 edges, zero `external_location` leak).
 - `tests/test_phase1_invariants.py` (7 tests): VAT Art. 29(5), header-item proration, channel invariants, 3-level supplier + `COMP-BATT-L9` Blast Radius, OKF v0.3 spec validation (10 concept docs + 5 nav = 15 files, `lob_scope`), `AGENTS` dry-run JSONL.
 - `tests/test_phase2_eval.py` (7 tests): Read-only SQL & 500MB dry-run guardrails, `okf_manifest.json` caching, `AuditCallbackHandler` exception retention, `AgentResponse` serialization, 2-tier grader, env fail-fast.
 - `tests/test_phase3_local.py` (14 tests): Local `networkx` Blast Radius vs Ground Truth, CQRS Write Plane isolation, LangGraph `interrupt()` + `Command(resume=...)` HITL lifecycle & idempotency, multithreaded SQLite lock concurrency, policy caps (`50,000,000 KRW` / `50,000 KRW`), Approver RBAC (`APPROVER_ROLES_BY_ACTION`), `policy_ref` / `trace_id`, separate LoB Agent Cards (`finance_agent_card.json`, `ops_agent_card.json`) & Non-goals, `LOB_PROFILE=finance|ops|all` A2A isolation & dual-LoB Gemini Enterprise payload registration, A2A `v0.3.0 + v1.0` ASGI endpoints & `A2A_PUBLIC_URL`, `deploy_spanner_graph.py` row builder, and `spanner_live.py` adapters + Ops model resolution.
@@ -37,7 +39,8 @@
 ## Environment & Commands
 - Python environment: `.venv/bin/python` (managed via `uv`).
 - Full zero-billing verification suite:
-  - `.venv/bin/pytest tests/ -v`
+  - `.venv/bin/dbt build --project-dir dbt_project --profiles-dir dbt_project --target duckdb`
+  - `.venv/bin/python -m pytest tests/ -v`
   - `.venv/bin/python phase1_data/validate_okf.py okf_bundle --require-all-tiers --manifest-out generated/okf_manifest.json`
   - `.venv/bin/python phase1_data/sync_agents_schema.py --dry-run-dir generated/agents_jsonl`
 - Live Google Cloud deployment (requires authenticated `gcloud` / ADC):

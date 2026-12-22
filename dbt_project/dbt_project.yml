@@ -1,0 +1,18 @@
+name: "guoglestore"
+version: "1.0.0"
+config-version: 2
+
+profile: "guoglestore"
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+models:
+  guoglestore:
+    marts:
+      +materialized: table
+      +schema: guoglestore_mart

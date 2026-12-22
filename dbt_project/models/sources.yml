@@ -1,0 +1,394 @@
+version: 2
+
+sources:
+  - name: guoglestore_raw
+    schema: guoglestore_raw
+    tables:
+      - name: raw_stores_channels
+        description: "Master table of GuogleStore online and offline sales channels."
+        tags: ["raw", "channel", "master"]
+        config:
+          meta:
+            owner: "retail-data-team"
+            grain: "1 row per sales channel (channel_id)"
+            resource_type: "source"
+            object_type: "table"
+            primary_key: ["channel_id"]
+            external_location: "read_csv('generated/csv/raw_stores_channels.csv', header=true, auto_detect=true, nullstr='')"
+        columns:
+          - name: channel_id
+            data_type: STRING
+            description: "Primary key channel identifier (own_app, naver_smartstore, offline_gangnam, offline_seongsu, offline_pangyo, offline_centum)."
+            data_tests: [not_null, unique]
+          - name: channel_name
+            data_type: STRING
+            description: "Korean display name of the sales channel."
+            data_tests: [not_null]
+          - name: channel_type
+            data_type: STRING
+            description: "Lowercase enum: own_app, naver_smartstore, offline_store."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["own_app", "naver_smartstore", "offline_store"]
+          - name: region
+            data_type: STRING
+            description: "Lowercase store region: seoul_gangnam, seoul_seongsu, gyeonggi_pangyo, busan_centum, online_kr."
+            data_tests: [not_null]
+          - name: opened_date
+            data_type: DATE
+            description: "Store or channel launch date."
+            data_tests: [not_null]
+
+      - name: raw_suppliers
+        description: "3-level supplier hierarchy (holding -> subsidiary -> oem) with sibling subsidiaries for Blast Radius analysis."
+        tags: ["raw", "supplier", "hierarchy"]
+        config:
+          meta:
+            owner: "supply-chain-md"
+            grain: "1 row per supplier entity (supplier_id)"
+            resource_type: "source"
+            object_type: "table"
+            primary_key: ["supplier_id"]
+            external_location: "read_csv('generated/csv/raw_suppliers.csv', header=true, auto_detect=true, nullstr='')"
+        columns:
+          - name: supplier_id
+            data_type: STRING
+            description: "Primary key supplier identifier."
+            data_tests: [not_null, unique]
+          - name: parent_supplier_id
+            data_type: STRING
+            description: "Parent supplier_id for 3-level hierarchy (NULL/empty for holding group)."
+            config:
+              meta:
+                is_nullable: true
+          - name: supplier_name
+            data_type: STRING
+            description: "Korean supplier corporate name."
+            data_tests: [not_null]
+          - name: owner_md
+            data_type: STRING
+            description: "Responsible merchandiser identifier."
+            data_tests: [not_null]
+          - name: tier
+            data_type: STRING
+            description: "Lowercase enum: holding, subsidiary, oem."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["holding", "subsidiary", "oem"]
+
+      - name: raw_products
+        description: "Product SKU catalog linked to suppliers and L1/L2 retail categories."
+        tags: ["raw", "product", "sku"]
+        config:
+          meta:
+            owner: "supply-chain-md"
+            grain: "1 row per SKU (sku_id)"
+            resource_type: "source"
+            object_type: "table"
+            primary_key: ["sku_id"]
+            external_location: "read_csv('generated/csv/raw_products.csv', header=true, auto_detect=true, nullstr='')"
+        columns:
+          - name: sku_id
+            data_type: STRING
+            description: "Primary key SKU identifier."
+            data_tests: [not_null, unique]
+          - name: supplier_id
+            data_type: STRING
+            description: "Foreign key to raw_suppliers.supplier_id."
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('guoglestore_raw', 'raw_suppliers')
+                    field: supplier_id
+          - name: product_name
+            data_type: STRING
+            description: "Korean product display name."
+            data_tests: [not_null]
+          - name: category_l1
+            data_type: STRING
+            description: "Lowercase enum: electronics, living, beauty."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["electronics", "living", "beauty"]
+          - name: category_l2
+            data_type: STRING
+            description: "Lowercase sub-category name."
+            data_tests: [not_null]
+          - name: list_price_krw
+            data_type: INT64
+            description: "VAT-inclusive list price in KRW."
+            data_tests: [not_null]
+          - name: cost_krw
+            data_type: INT64
+            description: "Unit procurement cost in KRW."
+            data_tests: [not_null]
+          - name: shared_component_id
+            data_type: STRING
+            description: "Shared hardware component lot ID (e.g. COMP-BATT-L9 battery cell lot supplied by SUP-OEM-01; COMP-NONE if non-electronic)."
+            data_tests: [not_null]
+
+      - name: raw_customers
+        description: "Customer master including membership_tier and is_internal_test QA flag."
+        tags: ["raw", "customer", "pii_masked"]
+        config:
+          meta:
+            owner: "crm-team"
+            grain: "1 row per customer (customer_id)"
+            resource_type: "source"
+            object_type: "table"
+            primary_key: ["customer_id"]
+            external_location: "read_csv('generated/csv/raw_customers.csv', header=true, auto_detect=true, nullstr='')"
+        columns:
+          - name: customer_id
+            data_type: STRING
+            description: "Primary key customer identifier."
+            data_tests: [not_null, unique]
+          - name: membership_tier
+            data_type: STRING
+            description: "Lowercase enum: vip, gold, silver."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["vip", "gold", "silver"]
+          - name: region
+            data_type: STRING
+            description: "Lowercase customer region."
+            data_tests: [not_null]
+          - name: is_internal_test
+            data_type: BOOL
+            description: "TRUE for internal QA accounts; MUST filter is_internal_test = FALSE for business metrics."
+            data_tests: [not_null]
+          - name: joined_at
+            data_type: TIMESTAMP
+            description: "Customer signup timestamp (UTC)."
+            data_tests: [not_null]
+
+      - name: raw_orders
+        description: "Append-only PG webhook order log. Contains duplicate order_id rows on 2026-08-15 (own_app); MUST deduplicate by QUALIFY ROW_NUMBER() before joining raw_order_items."
+        tags: ["raw", "orders", "pg_webhook", "dedupe_required"]
+        config:
+          meta:
+            owner: "commerce-platform"
+            grain: "1 row per PG webhook event (order_event_id); deduplicate on order_id"
+            resource_type: "source"
+            object_type: "table"
+            primary_key: ["order_event_id"]
+            external_location: "read_csv('generated/csv/raw_orders.csv', header=true, auto_detect=true, nullstr='')"
+        columns:
+          - name: order_event_id
+            data_type: STRING
+            description: "Primary key PG webhook event ID."
+            data_tests: [not_null, unique]
+          - name: order_id
+            data_type: STRING
+            description: "Logical order ID. Deduplicate on order_id ordered by updated_at DESC, order_event_id DESC."
+            data_tests: [not_null]
+          - name: customer_id
+            data_type: STRING
+            description: "Foreign key to raw_customers.customer_id."
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('guoglestore_raw', 'raw_customers')
+                    field: customer_id
+          - name: channel_id
+            data_type: STRING
+            description: "Foreign key to raw_stores_channels.channel_id."
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('guoglestore_raw', 'raw_stores_channels')
+                    field: channel_id
+          - name: payment_method
+            data_type: STRING
+            description: "Lowercase enum: tosspay, naverpay, kakaopay, card (offline_store never uses naverpay)."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["tosspay", "naverpay", "kakaopay", "card"]
+          - name: order_status
+            data_type: STRING
+            description: "Lowercase enum: paid, confirmed, canceled."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["paid", "confirmed", "canceled"]
+          - name: gross_order_amount_krw
+            data_type: INT64
+            description: "VAT-inclusive order gross total before coupons; equals SUM(item_gross_krw)."
+            data_tests: [not_null]
+          - name: company_coupon_krw
+            data_type: INT64
+            description: "VAT-inclusive company-funded coupon discount; equals SUM(item_company_coupon_krw)."
+            data_tests: [not_null]
+          - name: platform_coupon_krw
+            data_type: INT64
+            description: "VAT-inclusive platform-funded coupon (>0 only on naver_smartstore); equals SUM(item_platform_coupon_krw)."
+            data_tests: [not_null]
+          - name: customer_paid_krw
+            data_type: INT64
+            description: "VAT-inclusive customer paid amount (= gross - company_coupon - platform_coupon)."
+            data_tests: [not_null]
+          - name: ordered_at
+            data_type: TIMESTAMP
+            description: "Order placement timestamp (UTC). Convert to Asia/Seoul for monthly attribution."
+            data_tests: [not_null]
+          - name: updated_at
+            data_type: TIMESTAMP
+            description: "Webhook event update timestamp (UTC)."
+            data_tests: [not_null]
+
+      - name: raw_order_items
+        description: "Order line items with exact proration matching raw_orders header totals and partial cancellation status."
+        tags: ["raw", "orders", "line_item"]
+        config:
+          meta:
+            owner: "commerce-platform"
+            grain: "1 row per order line item (order_item_id)"
+            resource_type: "source"
+            object_type: "table"
+            primary_key: ["order_item_id"]
+            external_location: "read_csv('generated/csv/raw_order_items.csv', header=true, auto_detect=true, nullstr='')"
+        columns:
+          - name: order_item_id
+            data_type: STRING
+            description: "Primary key order line-item identifier."
+            data_tests: [not_null, unique]
+          - name: order_id
+            data_type: STRING
+            description: "Foreign key to deduplicated raw_orders.order_id."
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('guoglestore_raw', 'raw_orders')
+                    field: order_id
+          - name: sku_id
+            data_type: STRING
+            description: "Foreign key to raw_products.sku_id."
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('guoglestore_raw', 'raw_products')
+                    field: sku_id
+          - name: quantity
+            data_type: INT64
+            description: "Ordered unit quantity."
+            data_tests: [not_null]
+          - name: unit_price_krw
+            data_type: INT64
+            description: "VAT-inclusive unit price in KRW."
+            data_tests: [not_null]
+          - name: item_gross_krw
+            data_type: INT64
+            description: "VAT-inclusive line gross amount (= unit_price_krw * quantity)."
+            data_tests: [not_null]
+          - name: item_company_coupon_krw
+            data_type: INT64
+            description: "Prorated VAT-inclusive company-funded coupon (deducted before / 1.1)."
+            data_tests: [not_null]
+          - name: item_platform_coupon_krw
+            data_type: INT64
+            description: "Prorated VAT-inclusive platform-funded coupon (naver_smartstore only; NOT deducted from revenue)."
+            data_tests: [not_null]
+          - name: item_status
+            data_type: STRING
+            description: "Lowercase enum: paid, confirmed, canceled, returned (supports partial cancellation)."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["paid", "confirmed", "canceled", "returned"]
+
+      - name: raw_returns_claims
+        description: "Return and CS claim events at line-item grain. Refund deduction applies only when refund_status = 'completed' in completed_date month."
+        tags: ["raw", "returns", "claims"]
+        config:
+          meta:
+            owner: "cs-operations"
+            grain: "1 row per return claim (return_id)"
+            resource_type: "source"
+            object_type: "table"
+            primary_key: ["return_id"]
+            external_location: "read_csv('generated/csv/raw_returns_claims.csv', header=true, auto_detect=true, nullstr='')"
+        columns:
+          - name: return_id
+            data_type: STRING
+            description: "Primary key return claim identifier."
+            data_tests: [not_null, unique]
+          - name: order_item_id
+            data_type: STRING
+            description: "Foreign key to raw_order_items.order_item_id."
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('guoglestore_raw', 'raw_order_items')
+                    field: order_item_id
+          - name: order_id
+            data_type: STRING
+            description: "Foreign key to raw_orders.order_id."
+            data_tests: [not_null]
+          - name: customer_id
+            data_type: STRING
+            description: "Foreign key to raw_customers.customer_id."
+            data_tests: [not_null]
+          - name: sku_id
+            data_type: STRING
+            description: "Foreign key to raw_products.sku_id."
+            data_tests: [not_null]
+          - name: return_reason
+            data_type: STRING
+            description: "Lowercase enum: defective, change_of_mind, shipping_delay (offline_store never has shipping_delay)."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["defective", "change_of_mind", "shipping_delay"]
+          - name: refund_status
+            data_type: STRING
+            description: "Lowercase enum: completed, pending, rejected."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["completed", "pending", "rejected"]
+          - name: refund_amount_krw
+            data_type: INT64
+            description: "VAT-inclusive refund base (= item_gross_krw - item_company_coupon_krw)."
+            data_tests: [not_null]
+          - name: requested_at
+            data_type: TIMESTAMP
+            description: "Return request timestamp (UTC)."
+            data_tests: [not_null]
+          - name: completed_date
+            data_type: DATE
+            description: "Refund completion date in KST; non-null ONLY when refund_status = 'completed'."
+            config:
+              meta:
+                is_nullable: true
+          - name: cs_ticket_id
+            data_type: STRING
+            description: "Customer support ticket ID."
+            data_tests: [not_null]
+          - name: claim_severity
+            data_type: STRING
+            description: "Lowercase enum: high, medium, low."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["high", "medium", "low"]
