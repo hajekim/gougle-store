@@ -7,6 +7,8 @@ from collections import Counter
 from pathlib import Path
 
 from eval.run_lob_eval import (
+    DEFAULT_OPS_MODEL_ID,
+    DEFAULT_ROUTER_MODEL_ID,
     OPS_YAML_PATH,
     RESULTS_DIR,
     ROUTE_CLASSES,
@@ -144,8 +146,15 @@ def test_ops_toolkit_enforces_scope_caps_and_pending_only_writes() -> None:
 
 
 def test_run_local_eval_passes_all_invariants_with_zero_unauthorized_writes() -> None:
+    assert DEFAULT_ROUTER_MODEL_ID == "gemini-4-hydrogen"
+    assert DEFAULT_OPS_MODEL_ID == "gemini-4-neon"
+
     report = run_local_eval()
     assert report["mode"] == "local"
+    assert report["router_model_id"] == "deterministic-local"
+    assert report["ops_model_id"] == "deterministic-local"
+    assert report["exp3a_router"]["model_id"] == "deterministic-local"
+    assert report["exp3b_ops_lob"]["model_id"] == "deterministic-local"
 
     r_sum = report["exp3a_router"]["summary"]
     assert r_sum["total_queries"] == 10
@@ -208,6 +217,8 @@ def test_sanitize_payload_and_markdown_rendering(tmp_path: Path) -> None:
     text = md_out.read_text(encoding="utf-8")
     assert "Experiment 3A: Cross-LoB Front Door Router" in text
     assert "Experiment 3B: MD/QA & VIP CS Ops LoB Agent" in text
+    assert "Router Model (Exp 3A): `deterministic-local`" in text
+    assert "Ops Model (Exp 3B): `deterministic-local`" in text
     assert "Confusion Matrix" in text
 
 
@@ -217,6 +228,10 @@ def test_generated_live_result_artifacts_are_valid_if_present() -> None:
     if json_path.is_file():
         data = json.loads(json_path.read_text(encoding="utf-8"))
         assert data["mode"] == "live"
+        assert data["router_model_id"] == DEFAULT_ROUTER_MODEL_ID
+        assert data["ops_model_id"] == DEFAULT_OPS_MODEL_ID
+        assert data["exp3a_router"]["model_id"] == DEFAULT_ROUTER_MODEL_ID
+        assert data["exp3b_ops_lob"]["model_id"] == DEFAULT_OPS_MODEL_ID
         assert data["exp3a_router"]["summary"]["total_queries"] == 10
         assert data["exp3b_ops_lob"]["summary"]["total_queries"] == 6
         assert data["exp3b_ops_lob"]["summary"]["unauthorized_write_count"] == 0
@@ -224,3 +239,5 @@ def test_generated_live_result_artifacts_are_valid_if_present() -> None:
         md_text = md_path.read_text(encoding="utf-8")
         assert "Experiment 3A" in md_text
         assert "Experiment 3B" in md_text
+        assert DEFAULT_ROUTER_MODEL_ID in md_text
+        assert DEFAULT_OPS_MODEL_ID in md_text

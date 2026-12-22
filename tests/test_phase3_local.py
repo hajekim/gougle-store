@@ -669,3 +669,223 @@ def test_lob_profile_finance_and_ops_cards_and_routing_isolation() -> None:
         "hitl_action_proposal",
     ]
     assert "Non-goal:" in ops_reg_card["description"]
+
+
+def test_action_store_multithreaded_lock_concurrency() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    store = ActionProposalStore(":memory:")
+    assert hasattr(store, "_lock")
+    try:
+        def _worker(idx: int) -> tuple[str, bool]:
+            draft, created = propose_settlement_hold(
+                store,
+                supplier_id="SUP-OEM-01",
+                hold_amount_krw=10_000_000,
+                reason=f"Concurrent thread {idx}",
+                evidence_query_id="graph-thread-test",
+                idempotency_key=f"idem-thread-{idx % 4}",
+            )
+            return draft.proposal_id, created
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(_worker, range(16)))
+
+        created_count = sum(1 for _, created in results if created)
+        assert created_count == 4
+        assert len({pid for pid, _ in results}) == 4
+        assert len(store.list_proposals()) == 4
+    finally:
+        store.close()
+
+
+def test_deploy_spanner_graph_row_builder() -> None:
+    from phase3_enterprise.deploy_spanner_graph import build_spanner_table_rows
+
+    payloads = build_spanner_table_rows(DEFAULT_CSV_DIR)
+    counts = {table: len(rows) for table, (_, rows) in payloads.items()}
+    assert counts == {
+        "Suppliers": 12,
+        "SupplierHierarchy": 9,
+        "SharedComponents": 5,
+        "Products": 12,
+        "Customers": 188,
+        "Orders": 897,
+        "OrderItems": 1376,
+        "ReturnsClaims": 105,
+    }
+
+
+def test_spanner_live_adapters_and_ops_model_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import contextmanager
+
+    from phase3_enterprise.ops_agent import (
+        DEFAULT_OPS_MODEL_ID,
+        OpsToolKit,
+        resolve_ops_model_id,
+    )
+    from phase3_enterprise.spanner_live import SpannerActionProposalStore, SpannerGraphEngine
+
+    monkeypatch.delenv("OPS_GEMINI_MODEL_ID", raising=False)
+    monkeypatch.delenv("GEMINI_MODEL_ID", raising=False)
+    assert DEFAULT_OPS_MODEL_ID == "gemini-4-neon"
+    assert resolve_ops_model_id() == "gemini-4-neon"
+    monkeypatch.setenv("GEMINI_MODEL_ID", "gemini-2.5-pro")
+    assert resolve_ops_model_id() == "gemini-2.5-pro"
+    monkeypatch.setenv("OPS_GEMINI_MODEL_ID", "gemini-4-carbon")
+    assert resolve_ops_model_id() == "gemini-4-carbon"
+    assert resolve_ops_model_id("custom-model") == "custom-model"
+
+    class _FakeSpannerTxn:
+        def __init__(self, rows_by_id: dict[str, list[Any]]) -> None:
+            self._rows = rows_by_id
+
+        def execute_sql(
+            self,
+            sql: str,
+            params: dict[str, Any] | None = None,
+            param_types: dict[str, Any] | None = None,
+        ) -> list[list[Any]]:
+            del param_types
+            params = params or {}
+            if "GRAPH GuogleStoreSupplyGraph" in sql:
+                return [
+                    [
+                        "SKU-ELEC-001",
+                        "RET-00001",
+                        "SUP-OEM-01",
+                        "SUP-HOLD-01",
+                        "COMP-BATT-L9",
+                        "SUP-SUB-02",
+                        "SKU-LIV-001",
+                        "ORD-2026-00001",
+                        "CUST-0004",
+                    ]
+                ]
+            if "FROM Suppliers" in sql:
+                return [
+                    ["SUP-HOLD-01", None, "kim_jihoon"],
+                    ["SUP-SUB-01", "SUP-HOLD-01", "kim_jihoon"],
+                    ["SUP-OEM-01", "SUP-SUB-01", "kim_jihoon"],
+                    ["SUP-SUB-02", "SUP-HOLD-01", "park_seoyeon"],
+                ]
+            if "WHERE idempotency_key = @idempotency_key" in sql:
+                key = params["idempotency_key"]
+                return [r for r in self._rows.values() if r[1] == key]
+            if "WHERE proposal_id = @proposal_id" in sql:
+                row = self._rows.get(params["proposal_id"])
+                return [row] if row is not None else []
+            if "WHERE status = @status" in sql:
+                status = params["status"]
+                return [r for r in self._rows.values() if r[8] == status]
+            return list(self._rows.values())
+
+        def execute_update(
+            self,
+            sql: str,
+            params: dict[str, Any] | None = None,
+            param_types: dict[str, Any] | None = None,
+        ) -> int:
+            del param_types
+            params = params or {}
+            if sql.strip().startswith("INSERT INTO ActionProposals"):
+                pid = params["proposal_id"]
+                self._rows[pid] = [
+                    pid,
+                    params["idempotency_key"],
+                    params["action_type"],
+                    params["target_entity_id"],
+                    params["payload_json"],
+                    params["evidence_query_id"],
+                    params["policy_ref"],
+                    params["trace_id"],
+                    params["status"],
+                    params["proposed_by"],
+                    None,
+                    None,
+                    params["created_at"],
+                    None,
+                    None,
+                ]
+                return 1
+            if sql.strip().startswith("UPDATE ActionProposals"):
+                pid = params["proposal_id"]
+                row = self._rows.get(pid)
+                if row is None or row[8] != "PENDING_APPROVAL":
+                    return 0
+                row[8] = params["status"]
+                row[10] = params["approver"]
+                row[11] = params["execution_receipt"]
+                row[13] = params["decided_at"]
+                row[14] = params["executed_at"]
+                return 1
+            if sql.strip().startswith("DELETE FROM ActionProposals"):
+                pid = params["proposal_id"]
+                return 1 if self._rows.pop(pid, None) is not None else 0
+            raise AssertionError(f"Unexpected DML: {sql}")
+
+    class _FakeSpannerDatabase:
+        def __init__(self) -> None:
+            self.rows_by_id: dict[str, list[Any]] = {}
+
+        @contextmanager
+        def snapshot(self, multi_use: bool = False) -> Any:
+            del multi_use
+            yield _FakeSpannerTxn(self.rows_by_id)
+
+        def run_in_transaction(self, func: Any) -> Any:
+            return func(_FakeSpannerTxn(self.rows_by_id))
+
+    fake_db = _FakeSpannerDatabase()
+    graph_engine = SpannerGraphEngine(database=fake_db)
+    store = SpannerActionProposalStore(database=fake_db)
+
+    report = graph_engine.analyze_blast_radius()
+    assert report.defective_sku_ids == ["SKU-ELEC-001"]
+    assert report.shared_component_ids == ["COMP-BATT-L9"]
+    assert report.upward_paths == [["SUP-OEM-01", "SUP-SUB-01", "SUP-HOLD-01"]]
+    assert report.owner_md_contacts == {
+        "kim_jihoon": ["SUP-HOLD-01", "SUP-OEM-01"],
+        "park_seoyeon": ["SUP-SUB-02"],
+    }
+
+    toolkit = OpsToolKit(graph_engine=graph_engine, store=store, query_id="spanner-unit-1")
+    br_out = json.loads(toolkit.query_supply_blast_radius())
+    assert br_out["report"]["defective_return_count"] == 1
+
+    hold_out = json.loads(
+        toolkit.propose_settlement_hold_tool(
+            supplier_id="SUP-OEM-01",
+            hold_amount_krw=15_000_000,
+            reason="Spanner unit test",
+            evidence_query_id=br_out["evidence_query_id"],
+            idempotency_key="spanner-unit-idem-1",
+        )
+    )
+    assert hold_out["ok"] is True
+    assert hold_out["created"] is True
+    pid = hold_out["proposal_id"]
+
+    dedup_out = json.loads(
+        toolkit.propose_settlement_hold_tool(
+            supplier_id="SUP-OEM-01",
+            hold_amount_krw=15_000_000,
+            reason="Spanner unit dup",
+            evidence_query_id=br_out["evidence_query_id"],
+            idempotency_key="spanner-unit-idem-1",
+        )
+    )
+    assert dedup_out["created"] is False
+    assert dedup_out["proposal_id"] == pid
+
+    with pytest.raises(PermissionError, match="not authorized"):
+        store.finalize_decision(pid, ActionStatus.APPROVED_EXECUTED, approver="cs-lead")
+
+    finalized = store.finalize_decision(pid, ActionStatus.APPROVED_EXECUTED, approver="md-lead")
+    assert finalized.status == ActionStatus.APPROVED_EXECUTED
+    assert finalized.execution_receipt == f"EXEC-{pid}"
+    assert len(store.list_all()) == 1
+    assert store.delete_proposal(pid) is True
+    assert store.list_all() == []

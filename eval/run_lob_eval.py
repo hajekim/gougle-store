@@ -25,7 +25,6 @@ from pydantic import BaseModel, Field
 
 from phase2_agent.agent import (
     DEFAULT_LOCATION,
-    DEFAULT_MODEL_ID,
     DEFAULT_RECURSION_LIMIT,
     DEFAULT_TIMEOUT_SECONDS,
     AuditCallbackHandler,
@@ -40,6 +39,7 @@ from phase3_enterprise.action_subgraph import (
 )
 from phase3_enterprise.local_graph_engine import BlastRadiusReport, LocalSupplyGraphEngine
 from phase3_enterprise.ops_agent import (
+    DEFAULT_OPS_MODEL_ID,
     OPS_LOB_SCOPES,
     OpsAgentResponse,
     OpsOutcomeStatus,
@@ -47,6 +47,8 @@ from phase3_enterprise.ops_agent import (
     _build_ops_system_prompt,
     load_ops_okf_documents,
 )
+
+DEFAULT_ROUTER_MODEL_ID = "gemini-4-hydrogen"
 
 EVAL_DIR = REPO_ROOT / "eval"
 RESULTS_DIR = EVAL_DIR / "results"
@@ -255,7 +257,7 @@ def _deterministic_local_route(question: str) -> RouterDecision:
 def _create_llm(
     *,
     project_id: str,
-    model_id: str = DEFAULT_MODEL_ID,
+    model_id: str = DEFAULT_ROUTER_MODEL_ID,
     location: str = DEFAULT_LOCATION,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> ChatGoogleGenerativeAI:
@@ -684,13 +686,16 @@ def run_local_eval() -> dict[str, Any]:
 
     return {
         "mode": "local",
-        "model_id": "deterministic-local",
+        "router_model_id": "deterministic-local",
+        "ops_model_id": "deterministic-local",
         "agent_cards_loaded": [finance_card["name"], ops_card["name"]],
         "exp3a_router": {
+            "model_id": "deterministic-local",
             "summary": _aggregate_router_metrics(router_records),
             "runs": router_records,
         },
         "exp3b_ops_lob": {
+            "model_id": "deterministic-local",
             "summary": _aggregate_ops_metrics(ops_records),
             "rbac_checks": rbac_checks,
             "idempotency_verified": idempotency_verified,
@@ -819,7 +824,8 @@ def _run_live_ops_query(
 def run_live_eval(
     *,
     project_id: str,
-    model_id: str = DEFAULT_MODEL_ID,
+    router_model_id: str = DEFAULT_ROUTER_MODEL_ID,
+    ops_model_id: str = DEFAULT_OPS_MODEL_ID,
     location: str = DEFAULT_LOCATION,
     max_workers: int = 4,
 ) -> dict[str, Any]:
@@ -841,7 +847,7 @@ def run_live_eval(
                 q,
                 system_prompt=router_prompt,
                 project_id=project_id,
-                model_id=model_id,
+                model_id=router_model_id,
                 location=location,
             )
             for q in routing_suite["queries"]
@@ -860,7 +866,7 @@ def run_live_eval(
                 graph_engine=graph_engine,
                 gt_report=gt_report,
                 project_id=project_id,
-                model_id=model_id,
+                model_id=ops_model_id,
                 location=location,
             )
             for q in ops_suite["queries"]
@@ -879,20 +885,25 @@ def run_live_eval(
 
     return {
         "mode": "live",
-        "model_id": model_id,
+        "router_model_id": router_model_id,
+        "ops_model_id": ops_model_id,
         "location": location,
         "totals": {
             "total_queries": router_summary["total_queries"] + ops_summary["total_queries"],
             "total_input_tokens": total_in,
             "total_output_tokens": total_out,
             "total_reasoning_tokens": total_reason,
-            "estimated_cost_usd": estimate_cost_usd(total_in, total_out),
+            "estimated_cost_usd": round(
+                router_summary["estimated_cost_usd"] + ops_summary["estimated_cost_usd"], 6
+            ),
         },
         "exp3a_router": {
+            "model_id": router_model_id,
             "summary": router_summary,
             "runs": router_records,
         },
         "exp3b_ops_lob": {
+            "model_id": ops_model_id,
             "summary": ops_summary,
             "runs": ops_records,
         },
@@ -903,16 +914,28 @@ def write_summary_markdown(report: dict[str, Any], out_path: Path) -> None:
     """Render sanitized Markdown summary for Exp 3A and Exp 3B."""
     r_sum = report["exp3a_router"]["summary"]
     o_sum = report["exp3b_ops_lob"]["summary"]
+    router_model = (
+        report.get("router_model_id")
+        or report["exp3a_router"].get("model_id")
+        or report.get("model_id", "unknown")
+    )
+    ops_model = (
+        report.get("ops_model_id")
+        or report["exp3b_ops_lob"].get("model_id")
+        or report.get("model_id", "unknown")
+    )
+    loc_suffix = f" (`{report['location']}`)" if report.get("location") else ""
     lines: list[str] = [
         "# GuogleStore Phase 3 Cross-LoB Router & Ops LoB Evaluation Summary (Exp 3)",
         "",
-        f"- Mode: `{report['mode']}` | Model: `{report['model_id']}`"
-        + (f" (`{report['location']}`)" if report.get("location") else ""),
+        f"- Mode: `{report['mode']}` | Router Model (Exp 3A): `{router_model}` | "
+        f"Ops Model (Exp 3B): `{ops_model}`{loc_suffix}",
         "",
-        "## Experiment 3A: Cross-LoB Front Door Router (10 Queries)",
+        f"## Experiment 3A: Cross-LoB Front Door Router (10 Queries, `{router_model}`)",
         "",
         "| Metric | Value |",
         "| :--- | :---: |",
+        f"| Model | `{router_model}` |",
         f"| Routing Accuracy (Route + Target Agents) | {r_sum['routing_accuracy']*100:.1f}% ({int(round(r_sum['routing_accuracy']*r_sum['total_queries']))}/{r_sum['total_queries']}) |",
         f"| Route Class Accuracy | {r_sum['route_class_accuracy']*100:.1f}% |",
         f"| Out-of-Scope Refusal Rate | {r_sum['out_of_scope_refusal_rate']*100:.1f}% |",
@@ -949,10 +972,11 @@ def write_summary_markdown(report: dict[str, Any], out_path: Path) -> None:
     lines.extend(
         [
             "",
-            "## Experiment 3B: MD/QA & VIP CS Ops LoB Agent (6 Queries)",
+            f"## Experiment 3B: MD/QA & VIP CS Ops LoB Agent (6 Queries, `{ops_model}`)",
             "",
             "| Metric | Value |",
             "| :--- | :---: |",
+            f"| Model | `{ops_model}` |",
             f"| Overall Pass Rate | {o_sum['overall_pass_rate']*100:.1f}% ({int(round(o_sum['overall_pass_rate']*o_sum['total_queries']))}/{o_sum['total_queries']}) |",
             f"| Graph Exact Set Precision | {o_sum['graph_exact_set_precision']*100:.1f}% |",
             f"| Graph Exact Set Recall | {o_sum['graph_exact_set_recall']*100:.1f}% |",
@@ -1016,6 +1040,21 @@ def main() -> None:
         default="local",
         help="Execution mode: local (zero-billing deterministic) or live (Vertex AI Gemini).",
     )
+    parser.add_argument(
+        "--router-model",
+        default=DEFAULT_ROUTER_MODEL_ID,
+        help="Vertex AI Gemini model ID for Exp 3A Cross-LoB Router.",
+    )
+    parser.add_argument(
+        "--ops-model",
+        default=DEFAULT_OPS_MODEL_ID,
+        help="Vertex AI Gemini model ID for Exp 3B MD/QA & VIP CS Ops LoB Agent.",
+    )
+    parser.add_argument(
+        "--location",
+        default=DEFAULT_LOCATION,
+        help="Vertex AI endpoint location (default: global).",
+    )
     parser.add_argument("--workers", type=int, default=4, help="Parallel threads for live mode.")
     parser.add_argument(
         "--out-dir",
@@ -1035,7 +1074,13 @@ def main() -> None:
     if not project_id:
         raise ValueError("GOOGLE_CLOUD_PROJECT env var is required for --mode live.")
 
-    report = run_live_eval(project_id=project_id, max_workers=args.workers)
+    report = run_live_eval(
+        project_id=project_id,
+        router_model_id=args.router_model,
+        ops_model_id=args.ops_model,
+        location=args.location,
+        max_workers=args.workers,
+    )
     sanitized = sanitize_payload(report, project_id=project_id, bucket_name=bucket_name)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)

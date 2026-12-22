@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
@@ -103,12 +104,13 @@ class ActionProposalStore:
     """Transactional SQLite store mirroring Spanner ActionProposals for local runs."""
 
     def __init__(self, db_path: str | Path = ":memory:") -> None:
+        self._lock = threading.Lock()
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
 
     def _init_schema(self) -> None:
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS action_proposals (
@@ -152,8 +154,7 @@ class ActionProposalStore:
             executed_at=row["executed_at"],
         )
 
-    def get_by_idempotency_key(self, idempotency_key: str) -> ActionDraft | None:
-        """Fetch an existing proposal by idempotency key, or None if absent."""
+    def _get_by_idempotency_key_unlocked(self, idempotency_key: str) -> ActionDraft | None:
         cur = self._conn.execute(
             "SELECT * FROM action_proposals WHERE idempotency_key = ?",
             (idempotency_key,),
@@ -161,8 +162,7 @@ class ActionProposalStore:
         row = cur.fetchone()
         return self._row_to_draft(row) if row is not None else None
 
-    def get_by_proposal_id(self, proposal_id: str) -> ActionDraft | None:
-        """Fetch an existing proposal by proposal_id, or None if absent."""
+    def _get_by_proposal_id_unlocked(self, proposal_id: str) -> ActionDraft | None:
         cur = self._conn.execute(
             "SELECT * FROM action_proposals WHERE proposal_id = ?",
             (proposal_id,),
@@ -170,16 +170,27 @@ class ActionProposalStore:
         row = cur.fetchone()
         return self._row_to_draft(row) if row is not None else None
 
+    def get_by_idempotency_key(self, idempotency_key: str) -> ActionDraft | None:
+        """Fetch an existing proposal by idempotency key, or None if absent."""
+        with self._lock:
+            return self._get_by_idempotency_key_unlocked(idempotency_key)
+
+    def get_by_proposal_id(self, proposal_id: str) -> ActionDraft | None:
+        """Fetch an existing proposal by proposal_id, or None if absent."""
+        with self._lock:
+            return self._get_by_proposal_id_unlocked(proposal_id)
+
     def list_proposals(self, status: ActionStatus | None = None) -> list[ActionDraft]:
         """List stored proposals, optionally filtered by status."""
-        if status is None:
-            cur = self._conn.execute("SELECT * FROM action_proposals ORDER BY created_at ASC")
-        else:
-            cur = self._conn.execute(
-                "SELECT * FROM action_proposals WHERE status = ? ORDER BY created_at ASC",
-                (status.value,),
-            )
-        return [self._row_to_draft(row) for row in cur.fetchall()]
+        with self._lock:
+            if status is None:
+                cur = self._conn.execute("SELECT * FROM action_proposals ORDER BY created_at ASC")
+            else:
+                cur = self._conn.execute(
+                    "SELECT * FROM action_proposals WHERE status = ? ORDER BY created_at ASC",
+                    (status.value,),
+                )
+            return [self._row_to_draft(row) for row in cur.fetchall()]
 
     def create_pending(self, draft: ActionDraft) -> tuple[ActionDraft, bool]:
         """Insert a PENDING_APPROVAL draft idempotently.
@@ -189,37 +200,38 @@ class ActionProposalStore:
         """
         if draft.status != ActionStatus.PENDING_APPROVAL:
             raise ValueError("New proposals must start in PENDING_APPROVAL status.")
-        try:
-            with self._conn:
-                self._conn.execute(
-                    """
-                    INSERT INTO action_proposals (
-                        proposal_id, idempotency_key, action_type, target_entity_id,
-                        payload_json, evidence_query_id, policy_ref, trace_id,
-                        status, proposed_by, approver, execution_receipt,
-                        created_at, decided_at, executed_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, NULL)
-                    """,
-                    (
-                        draft.proposal_id,
-                        draft.idempotency_key,
-                        draft.action_type.value,
-                        draft.target_entity_id,
-                        json.dumps(draft.payload, ensure_ascii=False, sort_keys=True),
-                        draft.evidence_query_id,
-                        draft.policy_ref,
-                        draft.trace_id,
-                        draft.status.value,
-                        draft.proposed_by,
-                        draft.created_at,
-                    ),
-                )
-            return draft, True
-        except sqlite3.IntegrityError:
-            existing = self.get_by_idempotency_key(draft.idempotency_key)
-            if existing is None:
-                raise
-            return existing, False
+        with self._lock:
+            try:
+                with self._conn:
+                    self._conn.execute(
+                        """
+                        INSERT INTO action_proposals (
+                            proposal_id, idempotency_key, action_type, target_entity_id,
+                            payload_json, evidence_query_id, policy_ref, trace_id,
+                            status, proposed_by, approver, execution_receipt,
+                            created_at, decided_at, executed_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, NULL)
+                        """,
+                        (
+                            draft.proposal_id,
+                            draft.idempotency_key,
+                            draft.action_type.value,
+                            draft.target_entity_id,
+                            json.dumps(draft.payload, ensure_ascii=False, sort_keys=True),
+                            draft.evidence_query_id,
+                            draft.policy_ref,
+                            draft.trace_id,
+                            draft.status.value,
+                            draft.proposed_by,
+                            draft.created_at,
+                        ),
+                    )
+                return draft, True
+            except sqlite3.IntegrityError:
+                existing = self._get_by_idempotency_key_unlocked(draft.idempotency_key)
+                if existing is None:
+                    raise
+                return existing, False
 
     def transition_status(
         self,
@@ -235,36 +247,38 @@ class ActionProposalStore:
         if new_status == ActionStatus.PENDING_APPROVAL:
             raise ValueError("Cannot transition back to PENDING_APPROVAL.")
 
-        existing = self.get_by_proposal_id(proposal_id)
-        if existing is None:
-            raise KeyError(f"Unknown proposal_id: {proposal_id}")
-        if existing.status != ActionStatus.PENDING_APPROVAL:
-            raise ValueError(
-                f"Proposal {proposal_id} is already finalized with status {existing.status.value}."
-            )
+        with self._lock:
+            existing = self._get_by_proposal_id_unlocked(proposal_id)
+            if existing is None:
+                raise KeyError(f"Unknown proposal_id: {proposal_id}")
+            if existing.status != ActionStatus.PENDING_APPROVAL:
+                raise ValueError(
+                    f"Proposal {proposal_id} is already finalized with status {existing.status.value}."
+                )
 
-        now = _utc_now_iso()
-        executed_at = now if new_status == ActionStatus.APPROVED_EXECUTED else None
-        receipt = execution_receipt if new_status == ActionStatus.APPROVED_EXECUTED else None
+            now = _utc_now_iso()
+            executed_at = now if new_status == ActionStatus.APPROVED_EXECUTED else None
+            receipt = execution_receipt if new_status == ActionStatus.APPROVED_EXECUTED else None
 
-        with self._conn:
-            self._conn.execute(
-                """
-                UPDATE action_proposals
-                SET status = ?, approver = ?, execution_receipt = ?,
-                    decided_at = ?, executed_at = ?
-                WHERE proposal_id = ? AND status = 'PENDING_APPROVAL'
-                """,
-                (new_status.value, approver, receipt, now, executed_at, proposal_id),
-            )
-        updated = self.get_by_proposal_id(proposal_id)
-        if updated is None:
-            raise RuntimeError(f"Failed to reload proposal {proposal_id} after transition.")
-        return updated
+            with self._conn:
+                self._conn.execute(
+                    """
+                    UPDATE action_proposals
+                    SET status = ?, approver = ?, execution_receipt = ?,
+                        decided_at = ?, executed_at = ?
+                    WHERE proposal_id = ? AND status = 'PENDING_APPROVAL'
+                    """,
+                    (new_status.value, approver, receipt, now, executed_at, proposal_id),
+                )
+            updated = self._get_by_proposal_id_unlocked(proposal_id)
+            if updated is None:
+                raise RuntimeError(f"Failed to reload proposal {proposal_id} after transition.")
+            return updated
 
     def close(self) -> None:
         """Close the underlying SQLite connection."""
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
 
 def propose_settlement_hold(

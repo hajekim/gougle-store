@@ -1,0 +1,571 @@
+"""Live Cloud Spanner Graph Engine and CQRS OLTP ActionProposals store."""
+
+from __future__ import annotations
+
+import json
+import os
+from collections import defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from phase3_enterprise.action_subgraph import (
+    APPROVER_ROLES_BY_ACTION,
+    ActionDraft,
+    ActionStatus,
+    ActionType,
+    _is_authorized_approver,
+    _utc_now_iso,
+)
+from phase3_enterprise.local_graph_engine import KST, BlastRadiusReport
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PHASE3_DIR = REPO_ROOT / "phase3_enterprise"
+DEFAULT_GQL_PATH = PHASE3_DIR / "spanner_blast_radius.gql"
+
+DEFAULT_SPANNER_INSTANCE_ID = "guoglestore-graph"
+DEFAULT_SPANNER_DATABASE_ID = "guoglestore"
+
+_ACTION_PROPOSAL_COLUMNS = (
+    "proposal_id, idempotency_key, action_type, target_entity_id, "
+    "payload_json, evidence_query_id, policy_ref, trace_id, "
+    "status, proposed_by, approver, execution_receipt, "
+    "created_at, decided_at, executed_at"
+)
+
+
+def _open_spanner_database(
+    *,
+    project_id: str | None = None,
+    instance_id: str | None = None,
+    database_id: str | None = None,
+) -> tuple[Any, Any]:
+    from google.cloud import spanner
+
+    resolved_project = (project_id or os.environ.get("GOOGLE_CLOUD_PROJECT", "")).strip()
+    if not resolved_project:
+        raise ValueError("GOOGLE_CLOUD_PROJECT env var or project_id is required.")
+    resolved_instance = (
+        instance_id or os.environ.get("SPANNER_INSTANCE_ID") or DEFAULT_SPANNER_INSTANCE_ID
+    ).strip()
+    resolved_database = (
+        database_id or os.environ.get("SPANNER_DATABASE_ID") or DEFAULT_SPANNER_DATABASE_ID
+    ).strip()
+    client = spanner.Client(project=resolved_project)
+    database = client.instance(resolved_instance).database(resolved_database)
+    return client, database
+
+
+def _kst_month_utc_bounds(kst_month: str) -> tuple[datetime, datetime]:
+    parts = kst_month.strip().split("-")
+    if len(parts) != 2:
+        raise ValueError(f"kst_month must be YYYY-MM, got {kst_month!r}.")
+    year, month = int(parts[0]), int(parts[1])
+    start_kst = datetime(year, month, 1, 0, 0, 0, tzinfo=KST)
+    if month == 12:
+        end_kst = datetime(year + 1, 1, 1, 0, 0, 0, tzinfo=KST)
+    else:
+        end_kst = datetime(year, month + 1, 1, 0, 0, 0, tzinfo=KST)
+    return start_kst.astimezone(timezone.utc), end_kst.astimezone(timezone.utc)
+
+
+def _format_optional_ts(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    if isinstance(value, datetime):
+        dt = value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return str(value)
+
+
+def _parse_iso_utc(raw: str) -> datetime:
+    dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _parse_json_payload(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, str):
+        return json.loads(raw)
+    if isinstance(raw, dict):
+        return dict(raw)
+    return json.loads(json.dumps(raw))
+
+
+class SpannerGraphEngine:
+    """Live Cloud Spanner Graph engine mirroring LocalSupplyGraphEngine."""
+
+    def __init__(
+        self,
+        database: Any | None = None,
+        *,
+        project_id: str | None = None,
+        instance_id: str | None = None,
+        database_id: str | None = None,
+        gql_path: Path | None = None,
+    ) -> None:
+        self._client: Any | None = None
+        if database is not None:
+            self._database = database
+        else:
+            self._client, self._database = _open_spanner_database(
+                project_id=project_id,
+                instance_id=instance_id,
+                database_id=database_id,
+            )
+        self._gql_path = gql_path or DEFAULT_GQL_PATH
+
+    def run_raw_gql(self) -> list[dict[str, Any]]:
+        """Execute spanner_blast_radius.gql verbatim and return dict rows."""
+        gql = self._gql_path.read_text(encoding="utf-8")
+        with self._database.snapshot(multi_use=True) as snapshot:
+            results = snapshot.execute_sql(gql)
+            rows = list(results)
+            field_names = [field.name for field in results.metadata.row_type.fields]
+        return [dict(zip(field_names, row, strict=True)) for row in rows]
+
+    def run_blast_radius(
+        self,
+        *,
+        sku_id: str | None = None,
+        return_reason: str = "defective",
+        claim_severity: str = "high",
+        kst_month: str = "2026-08",
+        max_up_hops: int = 3,
+        max_down_hops: int = 3,
+    ) -> BlastRadiusReport:
+        """Execute live Spanner ISO GQL Blast Radius traversal returning BlastRadiusReport."""
+        if max_up_hops < 1 or max_down_hops < 0:
+            raise ValueError("max_up_hops must be >= 1 and max_down_hops must be >= 0")
+
+        from google.cloud.spanner_v1 import param_types
+
+        start_utc, end_utc = _kst_month_utc_bounds(kst_month)
+        up_tail = max(0, max_up_hops - 1)
+        down_tail = max(0, max_down_hops - 1)
+
+        sku_filter = "AND defective_sku.sku_id = @sku_id" if sku_id is not None else ""
+        detail_gql = f"""
+        GRAPH GuogleStoreSupplyGraph
+        MATCH
+          (ret:ReturnClaim {{return_reason: @return_reason, claim_severity: @claim_severity}})
+            -[:RETURN_OF_SKU]->(defective_sku:Product)
+            -[:SUPPLIED_BY]->(defective_sup:Supplier)
+            -[:SUBSIDIARY_OF]->{{0,{up_tail}}}(defective_branch:Supplier)
+            -[:SUBSIDIARY_OF]->(holding:Supplier),
+          (holding)
+            <-[:SUBSIDIARY_OF]-(sibling_branch:Supplier)
+            <-[:SUBSIDIARY_OF]-{{0,{down_tail}}}(sibling_sup:Supplier)
+            <-[:SUPPLIED_BY]-(affected_sku:Product),
+          (defective_sku)
+            -[:USES_COMPONENT]->(shared_comp:SharedComponent)
+            <-[:USES_COMPONENT]-(affected_sku),
+          (affected_sku)
+            <-[:ITEM_FOR_SKU]-(open_item:OrderItem {{item_status: 'paid'}})
+            -[:ITEM_IN_ORDER]->(open_order:OrderNode {{order_status: 'paid'}})
+            -[:PLACED_BY]->(vip:Customer {{membership_tier: 'vip', is_internal_test: false}})
+        WHERE
+          ret.requested_at >= @start_utc
+          AND ret.requested_at < @end_utc
+          AND holding.parent_supplier_id IS NULL
+          AND defective_branch.supplier_id <> sibling_branch.supplier_id
+          AND shared_comp.component_id <> 'COMP-NONE'
+          {sku_filter}
+        RETURN DISTINCT
+          defective_sku.sku_id AS defective_sku_id,
+          ret.return_id AS return_id,
+          defective_sup.supplier_id AS defective_oem_supplier_id,
+          holding.supplier_id AS root_holding_supplier_id,
+          shared_comp.component_id AS shared_component_id,
+          sibling_sup.supplier_id AS sibling_supplier_id,
+          affected_sku.sku_id AS affected_sibling_sku_id,
+          open_order.order_id AS open_order_id,
+          vip.customer_id AS vip_customer_id
+        """
+
+        params: dict[str, Any] = {
+            "return_reason": return_reason,
+            "claim_severity": claim_severity,
+            "start_utc": start_utc,
+            "end_utc": end_utc,
+        }
+        param_type_map: dict[str, Any] = {
+            "return_reason": param_types.STRING,
+            "claim_severity": param_types.STRING,
+            "start_utc": param_types.TIMESTAMP,
+            "end_utc": param_types.TIMESTAMP,
+        }
+        if sku_id is not None:
+            params["sku_id"] = sku_id
+            param_type_map["sku_id"] = param_types.STRING
+
+        with self._database.snapshot(multi_use=True) as snapshot:
+            gql_rows = list(
+                snapshot.execute_sql(detail_gql, params=params, param_types=param_type_map)
+            )
+            supplier_rows = list(
+                snapshot.execute_sql(
+                    "SELECT supplier_id, parent_supplier_id, owner_md FROM Suppliers"
+                )
+            )
+
+        suppliers_by_id: dict[str, tuple[str | None, str]] = {
+            str(sid): (str(pid) if pid is not None else None, str(md))
+            for sid, pid, md in supplier_rows
+        }
+
+        defective_sku_ids: set[str] = set()
+        defective_return_ids: set[str] = set()
+        defective_oem_supplier_ids: set[str] = set()
+        root_holding_supplier_ids: set[str] = set()
+        shared_component_ids: set[str] = set()
+        sibling_supplier_ids: set[str] = set()
+        affected_sibling_sku_ids: set[str] = set()
+        open_vip_order_ids: set[str] = set()
+        affected_vip_customer_ids: set[str] = set()
+
+        for row in gql_rows:
+            (
+                d_sku,
+                ret_id,
+                d_sup,
+                holding_id,
+                comp_id,
+                sib_sup,
+                aff_sku,
+                ord_id,
+                cust_id,
+            ) = row
+            defective_sku_ids.add(str(d_sku))
+            defective_return_ids.add(str(ret_id))
+            defective_oem_supplier_ids.add(str(d_sup))
+            root_holding_supplier_ids.add(str(holding_id))
+            shared_component_ids.add(str(comp_id))
+            sibling_supplier_ids.add(str(sib_sup))
+            affected_sibling_sku_ids.add(str(aff_sku))
+            open_vip_order_ids.add(str(ord_id))
+            affected_vip_customer_ids.add(str(cust_id))
+
+        upward_paths: list[list[str]] = []
+        for sup_id in sorted(defective_oem_supplier_ids):
+            path = [sup_id]
+            curr = sup_id
+            for _ in range(max_up_hops):
+                parent_id = suppliers_by_id.get(curr, (None, ""))[0]
+                if not parent_id:
+                    break
+                path.append(parent_id)
+                curr = parent_id
+            upward_paths.append(path)
+
+        md_contacts: dict[str, set[str]] = defaultdict(set)
+        for sup_id in defective_oem_supplier_ids | root_holding_supplier_ids | sibling_supplier_ids:
+            owner_md = suppliers_by_id.get(sup_id, (None, ""))[1]
+            if owner_md:
+                md_contacts[owner_md].add(sup_id)
+
+        sorted_affected_skus = sorted(affected_sibling_sku_ids)
+        return BlastRadiusReport(
+            kst_month=kst_month,
+            return_reason=return_reason,
+            claim_severity=claim_severity,
+            defective_sku_ids=sorted(defective_sku_ids),
+            defective_return_count=len(defective_return_ids),
+            defective_return_ids=sorted(defective_return_ids),
+            defective_oem_supplier_ids=sorted(defective_oem_supplier_ids),
+            root_holding_supplier_ids=sorted(root_holding_supplier_ids),
+            upward_paths=upward_paths,
+            shared_component_ids=sorted(shared_component_ids),
+            sibling_supplier_ids=sorted(sibling_supplier_ids),
+            affected_sibling_sku_ids=sorted_affected_skus,
+            shared_component_affected_sku_ids=sorted_affected_skus,
+            open_vip_order_count=len(open_vip_order_ids),
+            open_vip_order_ids=sorted(open_vip_order_ids),
+            affected_vip_customer_count=len(affected_vip_customer_ids),
+            affected_vip_customer_ids=sorted(affected_vip_customer_ids),
+            owner_md_contacts={md: sorted(sids) for md, sids in sorted(md_contacts.items())},
+        )
+
+    analyze_blast_radius = run_blast_radius
+
+    def close(self) -> None:
+        """Close the Spanner client if owned by this instance."""
+        if self._client is not None:
+            self._client.close()
+
+
+class SpannerActionProposalStore:
+    """Live Cloud Spanner OLTP store mirroring ActionProposalStore with ACID transactions."""
+
+    def __init__(
+        self,
+        database: Any | None = None,
+        *,
+        project_id: str | None = None,
+        instance_id: str | None = None,
+        database_id: str | None = None,
+    ) -> None:
+        self._client: Any | None = None
+        if database is not None:
+            self._database = database
+        else:
+            self._client, self._database = _open_spanner_database(
+                project_id=project_id,
+                instance_id=instance_id,
+                database_id=database_id,
+            )
+
+    @staticmethod
+    def _row_to_draft(row: Any) -> ActionDraft:
+        return ActionDraft(
+            proposal_id=str(row[0]),
+            idempotency_key=str(row[1]),
+            action_type=ActionType(str(row[2])),
+            target_entity_id=str(row[3]),
+            payload=_parse_json_payload(row[4]),
+            evidence_query_id=str(row[5]),
+            policy_ref=str(row[6] or ""),
+            trace_id=str(row[7] or ""),
+            status=ActionStatus(str(row[8])),
+            proposed_by=str(row[9]),
+            approver=str(row[10]) if row[10] is not None else None,
+            execution_receipt=str(row[11]) if row[11] is not None else None,
+            created_at=_format_optional_ts(row[12]) or _utc_now_iso(),
+            decided_at=_format_optional_ts(row[13]),
+            executed_at=_format_optional_ts(row[14]),
+        )
+
+    def get_by_idempotency_key(self, idempotency_key: str) -> ActionDraft | None:
+        """Fetch an existing proposal by idempotency key, or None if absent."""
+        from google.cloud.spanner_v1 import param_types
+
+        with self._database.snapshot(multi_use=True) as snapshot:
+            rows = list(
+                snapshot.execute_sql(
+                    f"SELECT {_ACTION_PROPOSAL_COLUMNS} FROM ActionProposals "
+                    "WHERE idempotency_key = @idempotency_key",
+                    params={"idempotency_key": idempotency_key},
+                    param_types={"idempotency_key": param_types.STRING},
+                )
+            )
+        return self._row_to_draft(rows[0]) if rows else None
+
+    def get_by_proposal_id(self, proposal_id: str) -> ActionDraft | None:
+        """Fetch an existing proposal by proposal_id, or None if absent."""
+        from google.cloud.spanner_v1 import param_types
+
+        with self._database.snapshot(multi_use=True) as snapshot:
+            rows = list(
+                snapshot.execute_sql(
+                    f"SELECT {_ACTION_PROPOSAL_COLUMNS} FROM ActionProposals "
+                    "WHERE proposal_id = @proposal_id",
+                    params={"proposal_id": proposal_id},
+                    param_types={"proposal_id": param_types.STRING},
+                )
+            )
+        return self._row_to_draft(rows[0]) if rows else None
+
+    def list_proposals(self, status: ActionStatus | None = None) -> list[ActionDraft]:
+        """List stored proposals ordered by created_at ASC, optionally filtered by status."""
+        from google.cloud.spanner_v1 import param_types
+
+        with self._database.snapshot(multi_use=True) as snapshot:
+            if status is None:
+                rows = list(
+                    snapshot.execute_sql(
+                        f"SELECT {_ACTION_PROPOSAL_COLUMNS} FROM ActionProposals "
+                        "ORDER BY created_at ASC"
+                    )
+                )
+            else:
+                rows = list(
+                    snapshot.execute_sql(
+                        f"SELECT {_ACTION_PROPOSAL_COLUMNS} FROM ActionProposals "
+                        "WHERE status = @status ORDER BY created_at ASC",
+                        params={"status": status.value},
+                        param_types={"status": param_types.STRING},
+                    )
+                )
+        return [self._row_to_draft(row) for row in rows]
+
+    def create_pending(self, draft: ActionDraft) -> tuple[ActionDraft, bool]:
+        """Idempotently insert a PENDING_APPROVAL draft in a Spanner RW transaction."""
+        if draft.status != ActionStatus.PENDING_APPROVAL:
+            raise ValueError("New proposals must start in PENDING_APPROVAL status.")
+
+        from google.cloud.spanner_v1 import param_types
+
+        def _insert_txn(transaction: Any) -> tuple[ActionDraft, bool]:
+            existing_rows = list(
+                transaction.execute_sql(
+                    f"SELECT {_ACTION_PROPOSAL_COLUMNS} FROM ActionProposals "
+                    "WHERE idempotency_key = @idempotency_key",
+                    params={"idempotency_key": draft.idempotency_key},
+                    param_types={"idempotency_key": param_types.STRING},
+                )
+            )
+            if existing_rows:
+                return self._row_to_draft(existing_rows[0]), False
+
+            transaction.execute_update(
+                """
+                INSERT INTO ActionProposals (
+                    proposal_id, idempotency_key, action_type, target_entity_id,
+                    payload_json, evidence_query_id, policy_ref, trace_id,
+                    status, proposed_by, approver, execution_receipt,
+                    created_at, decided_at, executed_at
+                ) VALUES (
+                    @proposal_id, @idempotency_key, @action_type, @target_entity_id,
+                    PARSE_JSON(@payload_json), @evidence_query_id, @policy_ref, @trace_id,
+                    @status, @proposed_by, NULL, NULL,
+                    @created_at, NULL, NULL
+                )
+                """,
+                params={
+                    "proposal_id": draft.proposal_id,
+                    "idempotency_key": draft.idempotency_key,
+                    "action_type": draft.action_type.value,
+                    "target_entity_id": draft.target_entity_id,
+                    "payload_json": json.dumps(draft.payload, ensure_ascii=False, sort_keys=True),
+                    "evidence_query_id": draft.evidence_query_id,
+                    "policy_ref": draft.policy_ref,
+                    "trace_id": draft.trace_id,
+                    "status": draft.status.value,
+                    "proposed_by": draft.proposed_by,
+                    "created_at": _parse_iso_utc(draft.created_at),
+                },
+                param_types={
+                    "proposal_id": param_types.STRING,
+                    "idempotency_key": param_types.STRING,
+                    "action_type": param_types.STRING,
+                    "target_entity_id": param_types.STRING,
+                    "payload_json": param_types.STRING,
+                    "evidence_query_id": param_types.STRING,
+                    "policy_ref": param_types.STRING,
+                    "trace_id": param_types.STRING,
+                    "status": param_types.STRING,
+                    "proposed_by": param_types.STRING,
+                    "created_at": param_types.TIMESTAMP,
+                },
+            )
+            return draft, True
+
+        return self._database.run_in_transaction(_insert_txn)
+
+    def transition_status(
+        self,
+        proposal_id: str,
+        new_status: ActionStatus,
+        *,
+        approver: str,
+        execution_receipt: str | None = None,
+    ) -> ActionDraft:
+        """Atomically transition PENDING_APPROVAL to APPROVED_EXECUTED or REJECTED with RBAC."""
+        if not approver.strip():
+            raise ValueError("approver must be a non-empty string.")
+        if new_status == ActionStatus.PENDING_APPROVAL:
+            raise ValueError("Cannot transition back to PENDING_APPROVAL.")
+
+        from google.cloud.spanner_v1 import param_types
+
+        def _transition_txn(transaction: Any) -> ActionDraft:
+            rows = list(
+                transaction.execute_sql(
+                    f"SELECT {_ACTION_PROPOSAL_COLUMNS} FROM ActionProposals "
+                    "WHERE proposal_id = @proposal_id",
+                    params={"proposal_id": proposal_id},
+                    param_types={"proposal_id": param_types.STRING},
+                )
+            )
+            if not rows:
+                raise KeyError(f"Unknown proposal_id: {proposal_id}")
+            existing = self._row_to_draft(rows[0])
+            if existing.status != ActionStatus.PENDING_APPROVAL:
+                raise ValueError(
+                    f"Proposal {proposal_id} is already finalized with status {existing.status.value}."
+                )
+            if new_status == ActionStatus.APPROVED_EXECUTED and not _is_authorized_approver(
+                existing.action_type, approver
+            ):
+                allowed = sorted(APPROVER_ROLES_BY_ACTION[existing.action_type])
+                raise PermissionError(
+                    f"Approver {approver!r} is not authorized to approve "
+                    f"{existing.action_type.value}; allowed roles: {allowed}."
+                )
+
+            now_dt = datetime.now(timezone.utc)
+            now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            executed_dt = now_dt if new_status == ActionStatus.APPROVED_EXECUTED else None
+            executed_iso = now_iso if new_status == ActionStatus.APPROVED_EXECUTED else None
+            receipt = (
+                execution_receipt or f"EXEC-{proposal_id}"
+                if new_status == ActionStatus.APPROVED_EXECUTED
+                else None
+            )
+
+            row_count = transaction.execute_update(
+                """
+                UPDATE ActionProposals
+                SET status = @status,
+                    approver = @approver,
+                    execution_receipt = @execution_receipt,
+                    decided_at = @decided_at,
+                    executed_at = @executed_at
+                WHERE proposal_id = @proposal_id
+                  AND status = 'PENDING_APPROVAL'
+                """,
+                params={
+                    "status": new_status.value,
+                    "approver": approver,
+                    "execution_receipt": receipt,
+                    "decided_at": now_dt,
+                    "executed_at": executed_dt,
+                    "proposal_id": proposal_id,
+                },
+                param_types={
+                    "status": param_types.STRING,
+                    "approver": param_types.STRING,
+                    "execution_receipt": param_types.STRING,
+                    "decided_at": param_types.TIMESTAMP,
+                    "executed_at": param_types.TIMESTAMP,
+                    "proposal_id": param_types.STRING,
+                },
+            )
+            if row_count != 1:
+                raise RuntimeError(f"Expected 1 updated row for {proposal_id}, got {row_count}.")
+
+            return existing.model_copy(
+                update={
+                    "status": new_status,
+                    "approver": approver,
+                    "execution_receipt": receipt,
+                    "decided_at": now_iso,
+                    "executed_at": executed_iso,
+                }
+            )
+
+        return self._database.run_in_transaction(_transition_txn)
+
+    def delete_proposal(self, proposal_id: str) -> bool:
+        """Delete a proposal row by proposal_id (used for smoke-test cleanup)."""
+        from google.cloud.spanner_v1 import param_types
+
+        def _delete_txn(transaction: Any) -> bool:
+            count = transaction.execute_update(
+                "DELETE FROM ActionProposals WHERE proposal_id = @proposal_id",
+                params={"proposal_id": proposal_id},
+                param_types={"proposal_id": param_types.STRING},
+            )
+            return count > 0
+
+        return self._database.run_in_transaction(_delete_txn)
+
+    create_or_get = create_pending
+    finalize_decision = transition_status
+    list_all = list_proposals
+
+    def close(self) -> None:
+        """Close the Spanner client if owned by this instance."""
+        if self._client is not None:
+            self._client.close()

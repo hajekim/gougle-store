@@ -21,6 +21,7 @@ RUN pip install --no-cache-dir --upgrade pip setuptools wheel \
         "google-genai==3.12.0" \
         "google-cloud-bigquery==3.47.2" \
         "google-cloud-storage==3.18.2" \
+        "google-cloud-spanner==3.72.3" \
         "a2a-sdk==1.4.1" \
         "pydantic==2.14.4" \
         "networkx==3.7" \

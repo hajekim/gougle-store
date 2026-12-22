@@ -6,7 +6,7 @@ import json
 import os
 import uuid
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from langchain.agents import create_agent
 from langchain.agents.structured_output import ToolStrategy
@@ -18,7 +18,6 @@ from pydantic import BaseModel, Field
 
 from phase2_agent.agent import (
     DEFAULT_LOCATION,
-    DEFAULT_MODEL_ID,
     DEFAULT_RECURSION_LIMIT,
     DEFAULT_TIMEOUT_SECONDS,
 )
@@ -26,12 +25,52 @@ from phase3_enterprise.action_subgraph import (
     APPROVER_ROLES_BY_ACTION,
     SETTLEMENT_HOLD_MAX_KRW,
     VIP_COUPON_MAX_KRW,
+    ActionDraft,
     ActionProposalStore,
+    ActionStatus,
     ActionType,
     propose_settlement_hold,
     propose_vip_coupon,
 )
 from phase3_enterprise.local_graph_engine import BlastRadiusReport, LocalSupplyGraphEngine
+
+DEFAULT_OPS_MODEL_ID = "gemini-4-neon"
+
+
+class SupplyGraphEngineProtocol(Protocol):
+    """Protocol satisfied by LocalSupplyGraphEngine and SpannerGraphEngine."""
+
+    def run_blast_radius(
+        self,
+        *,
+        sku_id: str | None = None,
+        return_reason: str = "defective",
+        claim_severity: str = "high",
+        kst_month: str = "2026-08",
+        max_up_hops: int = 3,
+        max_down_hops: int = 3,
+    ) -> BlastRadiusReport: ...
+
+
+class ActionStoreProtocol(Protocol):
+    """Protocol satisfied by ActionProposalStore and SpannerActionProposalStore."""
+
+    def create_pending(self, draft: ActionDraft) -> tuple[ActionDraft, bool]: ...
+
+    def get_by_proposal_id(self, proposal_id: str) -> ActionDraft | None: ...
+
+    def transition_status(
+        self,
+        proposal_id: str,
+        new_status: ActionStatus,
+        *,
+        approver: str,
+        execution_receipt: str | None = None,
+    ) -> ActionDraft: ...
+
+    def list_proposals(self, status: ActionStatus | None = None) -> list[ActionDraft]: ...
+
+    def close(self) -> None: ...
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PHASE3_DIR = REPO_ROOT / "phase3_enterprise"
@@ -118,13 +157,13 @@ def load_ops_okf_documents() -> list[dict[str, Any]]:
 
 
 class OpsToolKit:
-    """LangChain tool wrapper for NetworkX Blast Radius, Ops OKF policies, and CQRS HITL drafts."""
+    """LangChain tool wrapper for Blast Radius graph engine, Ops OKF policies, and CQRS HITL drafts."""
 
     def __init__(
         self,
         *,
-        graph_engine: LocalSupplyGraphEngine,
-        store: ActionProposalStore,
+        graph_engine: SupplyGraphEngineProtocol,
+        store: ActionStoreProtocol,
         query_id: str | None = None,
     ) -> None:
         self.graph_engine = graph_engine
@@ -425,11 +464,22 @@ def _build_ops_system_prompt(ops_card: dict[str, Any]) -> str:
     )
 
 
+def resolve_ops_model_id(model_id: str | None = None) -> str:
+    """Resolve Ops agent model ID: explicit arg > OPS_GEMINI_MODEL_ID > GEMINI_MODEL_ID > default."""
+    candidate = (
+        model_id
+        or os.environ.get("OPS_GEMINI_MODEL_ID")
+        or os.environ.get("GEMINI_MODEL_ID")
+        or DEFAULT_OPS_MODEL_ID
+    )
+    return candidate.strip() or DEFAULT_OPS_MODEL_ID
+
+
 def run_ops_agent(
     question: str,
-    graph_engine: LocalSupplyGraphEngine | None = None,
-    action_store: ActionProposalStore | None = None,
-    model_id: str = DEFAULT_MODEL_ID,
+    graph_engine: SupplyGraphEngineProtocol | None = None,
+    action_store: ActionStoreProtocol | None = None,
+    model_id: str | None = None,
     location: str = DEFAULT_LOCATION,
     *,
     project_id: str | None = None,
@@ -441,6 +491,7 @@ def run_ops_agent(
     if not resolved_project:
         raise ValueError("GOOGLE_CLOUD_PROJECT env var or project_id is required.")
 
+    resolved_model_id = resolve_ops_model_id(model_id)
     engine = graph_engine or LocalSupplyGraphEngine.from_csv_dir()
     owns_store = action_store is None
     store = action_store or ActionProposalStore(":memory:")
@@ -449,7 +500,7 @@ def run_ops_agent(
     try:
         toolkit = OpsToolKit(graph_engine=engine, store=store, query_id=query_id)
         llm = ChatGoogleGenerativeAI(
-            model=model_id,
+            model=resolved_model_id,
             vertexai=True,
             project=resolved_project,
             location=location,

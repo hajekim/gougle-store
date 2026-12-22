@@ -4,18 +4,85 @@ set -euo pipefail
 GOOGLE_CLOUD_PROJECT="${GOOGLE_CLOUD_PROJECT:-${PROJECT_ID:-}}"
 GUOGLESTORE_BUCKET="${GUOGLESTORE_BUCKET:-${GCS_BUCKET:-}}"
 : "${GOOGLE_CLOUD_PROJECT:?GOOGLE_CLOUD_PROJECT (or PROJECT_ID) must be set}"
-: "${GUOGLESTORE_BUCKET:?GUOGLESTORE_BUCKET (or GCS_BUCKET) must be set}"
 
 REGION="${CLOUD_RUN_REGION:-${REGION:-us-central1}}"
 SERVICE_NAME="${CLOUD_RUN_SERVICE:-guoglestore-a2a-agent}"
 LOB_PROFILE="${LOB_PROFILE:-all}"
 AR_REPO="${ARTIFACT_REGISTRY_REPO:-guoglestore-apps}"
 VERTEX_LOCATION="${VERTEX_LOCATION:-global}"
-GEMINI_MODEL_ID="${GEMINI_MODEL_ID:-gemini-3.8-flash}"
+SPANNER_INSTANCE_ID="${SPANNER_INSTANCE_ID:-}"
+SPANNER_DATABASE_ID="${SPANNER_DATABASE_ID:-}"
+OPS_GEMINI_MODEL_ID="${OPS_GEMINI_MODEL_ID:-}"
+
+case "${LOB_PROFILE}" in
+  finance)
+    : "${GUOGLESTORE_BUCKET:?GUOGLESTORE_BUCKET (or GCS_BUCKET) must be set for LOB_PROFILE=finance}"
+    DEFAULT_MODEL_ID="gemini-3.8-flash"
+    RUNTIME_SA_ID="guoglestore-finance-sa"
+    SA_DISPLAY_NAME="GuogleStore Finance LoB Agent SA"
+    SA_DESCRIPTION="Least-privilege runtime SA for GuogleStore Finance LoB (BigQuery, GCS, Vertex AI only)"
+    IAM_ROLES=(
+      "roles/bigquery.jobUser"
+      "roles/bigquery.dataViewer"
+      "roles/storage.objectViewer"
+      "roles/aiplatform.user"
+    )
+    ;;
+  ops)
+    DEFAULT_MODEL_ID="gemini-4-neon"
+    RUNTIME_SA_ID="guoglestore-ops-sa"
+    SA_DISPLAY_NAME="GuogleStore Ops LoB Agent SA"
+    SA_DESCRIPTION="Least-privilege runtime SA for GuogleStore Ops LoB (Spanner, Vertex AI only)"
+    IAM_ROLES=(
+      "roles/spanner.databaseUser"
+      "roles/aiplatform.user"
+    )
+    ;;
+  all)
+    : "${GUOGLESTORE_BUCKET:?GUOGLESTORE_BUCKET (or GCS_BUCKET) must be set for LOB_PROFILE=all}"
+    DEFAULT_MODEL_ID="gemini-3.8-flash"
+    RUNTIME_SA_ID="guoglestore-a2a-sa"
+    SA_DISPLAY_NAME="GuogleStore Enterprise A2A Agent SA"
+    SA_DESCRIPTION="Custom runtime SA for combined GuogleStore A2A profile"
+    IAM_ROLES=(
+      "roles/bigquery.jobUser"
+      "roles/bigquery.dataViewer"
+      "roles/storage.objectViewer"
+      "roles/spanner.databaseUser"
+      "roles/aiplatform.user"
+    )
+    ;;
+  *)
+    echo "Unsupported LOB_PROFILE=${LOB_PROFILE}; expected one of: finance, ops, all" >&2
+    exit 1
+    ;;
+esac
+
+GEMINI_MODEL_ID="${GEMINI_MODEL_ID:-${DEFAULT_MODEL_ID}}"
+RUNTIME_SA="${RUNTIME_SA_ID}@${GOOGLE_CLOUD_PROJECT}.iam.gserviceaccount.com"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROJECT_NUMBER="$(gcloud projects describe "${GOOGLE_CLOUD_PROJECT}" --format="value(projectNumber)")"
 IMAGE_URI="${REGION}-docker.pkg.dev/${GOOGLE_CLOUD_PROJECT}/${AR_REPO}/${SERVICE_NAME}:latest"
+
+echo "==> Ensuring dedicated LoB service account ${RUNTIME_SA} (profile=${LOB_PROFILE})"
+if ! gcloud iam service-accounts describe "${RUNTIME_SA}" \
+  --project="${GOOGLE_CLOUD_PROJECT}" >/dev/null 2>&1; then
+  gcloud iam service-accounts create "${RUNTIME_SA_ID}" \
+    --quiet \
+    --project="${GOOGLE_CLOUD_PROJECT}" \
+    --display-name="${SA_DISPLAY_NAME}" \
+    --description="${SA_DESCRIPTION}"
+fi
+
+echo "==> Granting least-privilege ${LOB_PROFILE} IAM roles to ${RUNTIME_SA}"
+for ROLE in "${IAM_ROLES[@]}"; do
+  gcloud projects add-iam-policy-binding "${GOOGLE_CLOUD_PROJECT}" \
+    --quiet \
+    --member="serviceAccount:${RUNTIME_SA}" \
+    --role="${ROLE}" \
+    --condition=None >/dev/null
+done
 
 echo "==> Ensuring Artifact Registry repository ${AR_REPO} in ${REGION}"
 if ! gcloud artifacts repositories describe "${AR_REPO}" \
@@ -52,17 +119,32 @@ gcloud builds submit "${REPO_ROOT}" \
   --region="${REGION}" \
   --config="${CLOUD_BUILD_CONFIG}"
 
-echo "==> Deploying Cloud Run service ${SERVICE_NAME} (${REGION})"
+ENV_VARS="GOOGLE_CLOUD_PROJECT=${GOOGLE_CLOUD_PROJECT},GUOGLESTORE_LIVE_MODE=1,LOB_PROFILE=${LOB_PROFILE},VERTEX_LOCATION=${VERTEX_LOCATION},GEMINI_MODEL_ID=${GEMINI_MODEL_ID}"
+if [[ -n "${GUOGLESTORE_BUCKET}" ]]; then
+  ENV_VARS="${ENV_VARS},GUOGLESTORE_BUCKET=${GUOGLESTORE_BUCKET}"
+fi
+if [[ -n "${OPS_GEMINI_MODEL_ID}" ]]; then
+  ENV_VARS="${ENV_VARS},OPS_GEMINI_MODEL_ID=${OPS_GEMINI_MODEL_ID}"
+fi
+if [[ -n "${SPANNER_INSTANCE_ID}" ]]; then
+  ENV_VARS="${ENV_VARS},SPANNER_INSTANCE_ID=${SPANNER_INSTANCE_ID}"
+fi
+if [[ -n "${SPANNER_DATABASE_ID}" ]]; then
+  ENV_VARS="${ENV_VARS},SPANNER_DATABASE_ID=${SPANNER_DATABASE_ID}"
+fi
+
+echo "==> Deploying Cloud Run service ${SERVICE_NAME} (${REGION}) with SA ${RUNTIME_SA}"
 gcloud run deploy "${SERVICE_NAME}" \
   --quiet \
   --project="${GOOGLE_CLOUD_PROJECT}" \
   --region="${REGION}" \
   --image="${IMAGE_URI}" \
+  --service-account="${RUNTIME_SA}" \
   --no-allow-unauthenticated \
   --memory=2Gi \
   --cpu=2 \
   --timeout=300 \
-  --set-env-vars="GOOGLE_CLOUD_PROJECT=${GOOGLE_CLOUD_PROJECT},GUOGLESTORE_BUCKET=${GUOGLESTORE_BUCKET},GUOGLESTORE_LIVE_MODE=1,LOB_PROFILE=${LOB_PROFILE},VERTEX_LOCATION=${VERTEX_LOCATION},GEMINI_MODEL_ID=${GEMINI_MODEL_ID}"
+  --set-env-vars="${ENV_VARS}"
 
 SERVICE_URL="$(gcloud run services describe "${SERVICE_NAME}" \
   --project="${GOOGLE_CLOUD_PROJECT}" \
@@ -76,14 +158,6 @@ gcloud run services update "${SERVICE_NAME}" \
   --region="${REGION}" \
   --update-env-vars="A2A_PUBLIC_URL=${SERVICE_URL}"
 
-RUNTIME_SA="$(gcloud run services describe "${SERVICE_NAME}" \
-  --project="${GOOGLE_CLOUD_PROJECT}" \
-  --region="${REGION}" \
-  --format="value(spec.template.spec.serviceAccountName)")"
-if [[ -z "${RUNTIME_SA}" ]]; then
-  RUNTIME_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
-fi
-
 DISCOVERY_SA="service-${PROJECT_NUMBER}@gcp-sa-discoveryengine.iam.gserviceaccount.com"
 
 echo "==> Granting roles/run.invoker on ${SERVICE_NAME} to ${DISCOVERY_SA}"
@@ -94,14 +168,6 @@ gcloud run services add-iam-policy-binding "${SERVICE_NAME}" \
   --member="serviceAccount:${DISCOVERY_SA}" \
   --role="roles/run.invoker" >/dev/null
 
-echo "==> Granting BigQuery, Storage, and Vertex AI roles to runtime SA ${RUNTIME_SA}"
-for ROLE in roles/bigquery.jobUser roles/bigquery.dataViewer roles/storage.objectViewer roles/aiplatform.user; do
-  gcloud projects add-iam-policy-binding "${GOOGLE_CLOUD_PROJECT}" \
-    --quiet \
-    --member="serviceAccount:${RUNTIME_SA}" \
-    --role="${ROLE}" \
-    --condition=None >/dev/null
-done
-
 echo "==> Cloud Run deployment complete"
 echo "CLOUD_RUN_URL=${SERVICE_URL}"
+echo "RUNTIME_SA=${RUNTIME_SA}"

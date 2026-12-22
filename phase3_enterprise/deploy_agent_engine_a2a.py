@@ -1,8 +1,9 @@
-"""Deploy GuogleStore LangGraph v3 AgentExecutor to Vertex AI Agent Engine via A2aAgent.
+"""Deploy GuogleStore Finance or Ops LangGraph AgentExecutor to Vertex AI Agent Engine via A2aAgent.
 
 Architecture note:
 - Uses `vertexai.preview.reasoning_engines.templates.a2a.A2aAgent` directly with
-  LangChain/LangGraph (`phase2_agent.agent.run_agent(version="v3")`) — NO Google ADK
+  LangChain/LangGraph (`phase2_agent.agent.run_agent` for Finance LoB,
+  `phase3_enterprise.ops_agent.run_ops_agent` for Ops LoB) — NO Google ADK
   dependency is required.
 - SDK version constraint (verified against `google-cloud-aiplatform==2.13.0`):
   Vertex AI Agent Engine's `A2aAgent` template expects `a2a-sdk>=0.3.0,<1.0.0`
@@ -24,9 +25,21 @@ from typing import Any
 import httpx
 
 DEFAULT_REGION = "us-central1"
+DEFAULT_LOB_PROFILE = "finance"
+VALID_LOB_PROFILES = ("finance", "ops")
 DEFAULT_DISPLAY_NAME = "guoglestore-a2a-agent-engine"
+DEFAULT_OPS_DISPLAY_NAME = "guoglestore-ops-a2a-engine"
 DEFAULT_VERTEX_LOCATION = "global"
 DEFAULT_MODEL_ID = "gemini-3.8-flash"
+DEFAULT_OPS_MODEL_ID = "gemini-4-neon"
+DEFAULT_SPANNER_DATABASE_ID = "guoglestore"
+
+DEFAULT_FINANCE_VERIFY_QUERY = (
+    "2026년 8월 15일 PG 웹훅 중복 장애의 중복 주문 건수와 과다계상 GMV 금액을 간단히 요약해 줘."
+)
+DEFAULT_OPS_VERIFY_QUERY = (
+    "SKU-ELEC-001 8월 불량 반품의 공급망 Blast Radius와 노출 VIP 고객, 담당 MD를 요약해 줘."
+)
 
 AGENT_ENGINE_REQUIREMENTS: list[str] = [
     "google-cloud-aiplatform[agent_engines]>=2.13.0",
@@ -39,6 +52,45 @@ AGENT_ENGINE_REQUIREMENTS: list[str] = [
     "pydantic>=2.10.0",
     "pyyaml>=6.0.2",
 ]
+
+OPS_EXTRA_REQUIREMENTS: list[str] = [
+    "google-cloud-spanner>=3.50.0",
+    "networkx>=3.4.0",
+]
+
+
+def _resolve_lob_profile(lob_profile: str) -> str:
+    resolved = lob_profile.strip().lower()
+    if resolved not in VALID_LOB_PROFILES:
+        raise ValueError(
+            f"Unsupported lob_profile {resolved!r}; expected one of {list(VALID_LOB_PROFILES)}."
+        )
+    return resolved
+
+
+def get_requirements_for_profile(lob_profile: str = DEFAULT_LOB_PROFILE) -> list[str]:
+    """Return Agent Engine pip requirements for the selected LoB profile."""
+    profile = _resolve_lob_profile(lob_profile)
+    if profile == "ops":
+        return [*AGENT_ENGINE_REQUIREMENTS, *OPS_EXTRA_REQUIREMENTS]
+    return list(AGENT_ENGINE_REQUIREMENTS)
+
+
+def _profile_defaults(lob_profile: str) -> tuple[str, str, list[str], str]:
+    profile = _resolve_lob_profile(lob_profile)
+    if profile == "ops":
+        return (
+            DEFAULT_OPS_DISPLAY_NAME,
+            DEFAULT_OPS_MODEL_ID,
+            ["phase2_agent", "phase3_enterprise", "okf_bundle", "generated"],
+            DEFAULT_OPS_VERIFY_QUERY,
+        )
+    return (
+        DEFAULT_DISPLAY_NAME,
+        DEFAULT_MODEL_ID,
+        ["phase2_agent"],
+        DEFAULT_FINANCE_VERIFY_QUERY,
+    )
 
 
 def _assert_compatible_a2a_sdk() -> None:
@@ -57,8 +109,9 @@ def _assert_compatible_a2a_sdk() -> None:
         )
 
 
-def build_a2a_agent_executor_factory() -> Any:
-    """Return a cloudpickle-safe factory creating the LangGraph v3 A2A AgentExecutor."""
+def build_a2a_agent_executor_factory(lob_profile: str = DEFAULT_LOB_PROFILE) -> Any:
+    """Return a cloudpickle-safe factory creating the Finance or Ops A2A AgentExecutor."""
+    profile = _resolve_lob_profile(lob_profile)
 
     def _create_executor(**_kwargs: Any) -> Any:
         from a2a.server.agent_execution import AgentExecutor, RequestContext
@@ -66,29 +119,72 @@ def build_a2a_agent_executor_factory() -> Any:
         from a2a.utils import new_agent_text_message
 
         class GuogleStoreAgentEngineExecutor(AgentExecutor):
-            """A2A AgentExecutor wrapping GuogleStore LangGraph v3 (BigQuery AGENTS + OKF v0.3)."""
+            """A2A AgentExecutor wrapping GuogleStore Finance or Ops LangGraph agent."""
 
             async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
-                from phase2_agent.agent import run_agent
-
                 user_text = context.get_user_input()
-                model_id = os.environ.get("GEMINI_MODEL_ID", DEFAULT_MODEL_ID)
                 vertex_location = os.environ.get("VERTEX_LOCATION", DEFAULT_VERTEX_LOCATION)
-                result = await asyncio.to_thread(
-                    run_agent,
-                    user_text,
-                    version="v3",
-                    enable_agents=True,
-                    enable_okf=True,
-                    model_id=model_id,
-                    location=vertex_location,
-                )
-                if result.response is not None and result.response.answer_md:
-                    answer = result.response.answer_md
-                elif result.error:
-                    answer = f"Agent error: {result.error}"
+
+                if profile == "ops":
+                    from phase3_enterprise.ops_agent import run_ops_agent
+
+                    model_id = (
+                        os.environ.get("OPS_GEMINI_MODEL_ID", "").strip()
+                        or os.environ.get("GEMINI_MODEL_ID", "").strip()
+                        or DEFAULT_OPS_MODEL_ID
+                    )
+                    spanner_instance_id = os.environ.get("SPANNER_INSTANCE_ID", "").strip()
+                    graph_engine: Any = None
+                    action_store: Any = None
+                    if spanner_instance_id:
+                        from phase3_enterprise.spanner_live import (
+                            SpannerActionProposalStore,
+                            SpannerGraphEngine,
+                        )
+
+                        project_id = os.environ.get("GOOGLE_CLOUD_PROJECT", "").strip()
+                        spanner_db = (
+                            os.environ.get("SPANNER_DATABASE_ID", DEFAULT_SPANNER_DATABASE_ID).strip()
+                            or DEFAULT_SPANNER_DATABASE_ID
+                        )
+                        graph_engine = SpannerGraphEngine(
+                            project_id=project_id,
+                            instance_id=spanner_instance_id,
+                            database_id=spanner_db,
+                        )
+                        action_store = SpannerActionProposalStore(
+                            project_id=project_id,
+                            instance_id=spanner_instance_id,
+                            database_id=spanner_db,
+                        )
+                    ops_resp = await asyncio.to_thread(
+                        run_ops_agent,
+                        user_text,
+                        graph_engine=graph_engine,
+                        action_store=action_store,
+                        model_id=model_id,
+                        location=vertex_location,
+                    )
+                    answer = ops_resp.answer_md or "No response produced."
                 else:
-                    answer = "No response produced."
+                    from phase2_agent.agent import run_agent
+
+                    model_id = os.environ.get("GEMINI_MODEL_ID", DEFAULT_MODEL_ID)
+                    result = await asyncio.to_thread(
+                        run_agent,
+                        user_text,
+                        version="v3",
+                        enable_agents=True,
+                        enable_okf=True,
+                        model_id=model_id,
+                        location=vertex_location,
+                    )
+                    if result.response is not None and result.response.answer_md:
+                        answer = result.response.answer_md
+                    elif result.error:
+                        answer = f"Agent error: {result.error}"
+                    else:
+                        answer = "No response produced."
 
                 await event_queue.enqueue_event(
                     new_agent_text_message(
@@ -108,34 +204,74 @@ def build_a2a_agent_executor_factory() -> Any:
 
 def build_agent_engine_a2a_app(
     *,
-    display_name: str = DEFAULT_DISPLAY_NAME,
+    display_name: str | None = None,
+    lob_profile: str = DEFAULT_LOB_PROFILE,
 ) -> Any:
-    """Build the Vertex AI A2aAgent instance backed by GuogleStore LangGraph v3."""
+    """Build the Vertex AI A2aAgent instance backed by GuogleStore Finance or Ops LangGraph."""
     _assert_compatible_a2a_sdk()
     from a2a.types import AgentSkill
     from vertexai.preview.reasoning_engines.templates.a2a import A2aAgent, create_agent_card
 
-    skills = [
-        AgentSkill(
-            id="retail_analytics",
-            name="Korean Retail Analytics",
-            description=(
-                "Answer GMV, Net Recognized Revenue (Korean VAT Act Art. 29(5)), "
-                "KST monthly boundaries, and PG webhook deduplication questions via "
-                "BigQuery AGENTS schema and OKF v0.3."
+    profile = _resolve_lob_profile(lob_profile)
+    default_name, _, _, _ = _profile_defaults(profile)
+    resolved_name = display_name or default_name
+
+    if profile == "ops":
+        skills = [
+            AgentSkill(
+                id="supply_blast_radius",
+                name="Supply-Chain Blast Radius Graph",
+                description=(
+                    "Traverse variable-depth supplier hierarchies (1..3 hops up, 1..3 hops down) "
+                    "from defective shared-component returns to sibling-subsidiary open paid VIP orders."
+                ),
+                tags=["ops", "spanner-graph", "networkx", "blast-radius", "supply-chain"],
+                examples=[
+                    "SKU-ELEC-001 8월 불량 반품의 공급망 Blast Radius와 노출 VIP 고객을 분석해줘",
+                ],
             ),
-            tags=["bigquery", "agents-schema", "okf", "korean-retail", "langgraph"],
-            examples=[
-                "2026년 8월 자사 앱(own_app)과 네이버 스마트스토어의 GMV 및 순매출을 알려줘",
-            ],
-        ),
-    ]
-    agent_card = create_agent_card(
-        agent_name=display_name,
-        description=(
+            AgentSkill(
+                id="hitl_action_proposal",
+                name="CQRS HITL Action Proposal",
+                description=(
+                    "Create PENDING_APPROVAL operational drafts (SETTLEMENT_HOLD capped at "
+                    "50,000,000 KRW; VIP_COUPON capped at 50,000 KRW) with Approver RBAC enforcement."
+                ),
+                tags=["ops", "cqrs", "hitl", "langgraph", "settlement-hold", "vip-coupon"],
+                examples=[
+                    "SUP-OEM-01 정산 보류 15000000원 승인 초안을 생성해줘",
+                    "영향 VIP 고객 대상 20000원 사과 쿠폰 승인 초안을 생성해줘",
+                ],
+            ),
+        ]
+        description = (
+            "GuogleStore MD/QA & VIP CS Operations Agent (Spanner Graph + OKF v0.3 + "
+            "CQRS HITL) deployed on Vertex AI Agent Engine via A2aAgent without ADK."
+        )
+    else:
+        skills = [
+            AgentSkill(
+                id="retail_analytics",
+                name="Korean Retail Analytics",
+                description=(
+                    "Answer GMV, Net Recognized Revenue (Korean VAT Act Art. 29(5)), "
+                    "KST monthly boundaries, and PG webhook deduplication questions via "
+                    "BigQuery AGENTS schema and OKF v0.3."
+                ),
+                tags=["bigquery", "agents-schema", "okf", "korean-retail", "langgraph"],
+                examples=[
+                    "2026년 8월 자사 앱(own_app)과 네이버 스마트스토어의 GMV 및 순매출을 알려줘",
+                ],
+            ),
+        ]
+        description = (
             "GuogleStore Korean Retail Analytics Agent (LangGraph v3 + BigQuery AGENTS + "
             "OKF v0.3) deployed on Vertex AI Agent Engine via A2aAgent without ADK."
-        ),
+        )
+
+    agent_card = create_agent_card(
+        agent_name=resolved_name,
+        description=description,
         skills=skills,
         default_input_modes=["text/plain"],
         default_output_modes=["text/plain"],
@@ -143,7 +279,7 @@ def build_agent_engine_a2a_app(
     )
     return A2aAgent(
         agent_card=agent_card,
-        agent_executor_builder=build_a2a_agent_executor_factory(),
+        agent_executor_builder=build_a2a_agent_executor_factory(lob_profile=profile),
     )
 
 
@@ -152,32 +288,52 @@ def deploy_agent_engine(
     project_id: str,
     bucket_name: str,
     region: str = DEFAULT_REGION,
-    display_name: str = DEFAULT_DISPLAY_NAME,
+    display_name: str | None = None,
     vertex_location: str = DEFAULT_VERTEX_LOCATION,
-    model_id: str = DEFAULT_MODEL_ID,
+    model_id: str | None = None,
+    lob_profile: str = DEFAULT_LOB_PROFILE,
+    spanner_instance_id: str = "",
+    spanner_database_id: str = DEFAULT_SPANNER_DATABASE_ID,
 ) -> Any:
-    """Deploy GuogleStore A2aAgent to Vertex AI Agent Engine and return the remote handle."""
+    """Deploy GuogleStore Finance or Ops A2aAgent to Vertex AI Agent Engine."""
     import vertexai
     from vertexai import agent_engines
+
+    profile = _resolve_lob_profile(lob_profile)
+    default_name, default_model, extra_packages, _ = _profile_defaults(profile)
+    resolved_name = display_name or default_name
+    resolved_model = model_id or default_model
 
     staging_bucket = os.environ.get("AGENT_ENGINE_STAGING_BUCKET", f"gs://{bucket_name}")
     vertexai.init(project=project_id, location=region, staging_bucket=staging_bucket)
 
-    a2a_app = build_agent_engine_a2a_app(display_name=display_name)
+    a2a_app = build_agent_engine_a2a_app(
+        display_name=resolved_name,
+        lob_profile=profile,
+    )
+    env_vars: dict[str, str] = {
+        "LOB_PROFILE": profile,
+        "VERTEX_LOCATION": vertex_location,
+        "GEMINI_MODEL_ID": resolved_model,
+    }
+    if bucket_name:
+        env_vars["GUOGLESTORE_BUCKET"] = bucket_name
+    if profile == "ops" and spanner_instance_id.strip():
+        env_vars["SPANNER_INSTANCE_ID"] = spanner_instance_id.strip()
+        env_vars["SPANNER_DATABASE_ID"] = spanner_database_id.strip() or DEFAULT_SPANNER_DATABASE_ID
+
+    desc_label = (
+        "MD/QA & VIP CS Operations Agent (Spanner Graph + CQRS HITL)"
+        if profile == "ops"
+        else "Korean Retail Analytics Agent (LangGraph v3)"
+    )
     remote_agent = agent_engines.create(
         agent_engine=a2a_app,
-        requirements=AGENT_ENGINE_REQUIREMENTS,
-        extra_packages=["phase2_agent"],
-        display_name=display_name,
-        description=(
-            "GuogleStore Korean Retail Analytics Agent (LangGraph v3) deployed as A2aAgent "
-            "on Vertex AI Agent Engine."
-        ),
-        env_vars={
-            "GUOGLESTORE_BUCKET": bucket_name,
-            "VERTEX_LOCATION": vertex_location,
-            "GEMINI_MODEL_ID": model_id,
-        },
+        requirements=get_requirements_for_profile(profile),
+        extra_packages=extra_packages,
+        display_name=resolved_name,
+        description=f"GuogleStore {desc_label} deployed as A2aAgent on Vertex AI Agent Engine.",
+        env_vars=env_vars,
     )
     return remote_agent
 
@@ -186,7 +342,7 @@ def verify_remote_a2a_agent(
     *,
     resource_name: str,
     region: str = DEFAULT_REGION,
-    query: str = "2026년 8월 15일 PG 웹훅 중복 장애의 중복 주문 건수와 과다계상 GMV 금액을 간단히 요약해 줘.",
+    query: str = DEFAULT_FINANCE_VERIFY_QUERY,
 ) -> dict[str, Any]:
     """Verify the deployed Agent Engine A2aAgent card and live message:send endpoint."""
     token = subprocess.run(
@@ -230,7 +386,13 @@ def verify_remote_a2a_agent(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Deploy and verify GuogleStore A2aAgent on Vertex AI Agent Engine."
+        description="Deploy and verify GuogleStore Finance or Ops A2aAgent on Vertex AI Agent Engine."
+    )
+    parser.add_argument(
+        "--lob-profile",
+        choices=VALID_LOB_PROFILES,
+        default=os.environ.get("LOB_PROFILE", DEFAULT_LOB_PROFILE),
+        help="LoB profile to deploy ('finance' or 'ops').",
     )
     parser.add_argument(
         "--project-id",
@@ -246,7 +408,19 @@ def main() -> None:
     )
     parser.add_argument(
         "--display-name",
-        default=os.environ.get("AGENT_ENGINE_DISPLAY_NAME", DEFAULT_DISPLAY_NAME),
+        default=os.environ.get("AGENT_ENGINE_DISPLAY_NAME", ""),
+    )
+    parser.add_argument(
+        "--model-id",
+        default=os.environ.get("GEMINI_MODEL_ID", ""),
+    )
+    parser.add_argument(
+        "--spanner-instance-id",
+        default=os.environ.get("SPANNER_INSTANCE_ID", ""),
+    )
+    parser.add_argument(
+        "--spanner-database-id",
+        default=os.environ.get("SPANNER_DATABASE_ID", DEFAULT_SPANNER_DATABASE_ID),
     )
     parser.add_argument(
         "--verify-only",
@@ -255,10 +429,16 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    profile = _resolve_lob_profile(args.lob_profile)
+    default_name, default_model, _, default_verify_query = _profile_defaults(profile)
+    display_name = args.display_name or default_name
+    model_id = args.model_id or default_model
+
     if args.verify_only:
         verification = verify_remote_a2a_agent(
             resource_name=args.verify_only,
             region=args.region,
+            query=default_verify_query,
         )
         print(json.dumps(verification, ensure_ascii=False, indent=2))
         return
@@ -272,13 +452,18 @@ def main() -> None:
         project_id=args.project_id,
         bucket_name=args.bucket,
         region=args.region,
-        display_name=args.display_name,
+        display_name=display_name,
+        model_id=model_id,
+        lob_profile=profile,
+        spanner_instance_id=args.spanner_instance_id,
+        spanner_database_id=args.spanner_database_id,
     )
     resource_name = remote_agent.resource_name
     print(f"DEPLOYED_AGENT_ENGINE={resource_name}", flush=True)
     verification = verify_remote_a2a_agent(
         resource_name=resource_name,
         region=args.region,
+        query=default_verify_query,
     )
     print(json.dumps(verification, ensure_ascii=False, indent=2))
 

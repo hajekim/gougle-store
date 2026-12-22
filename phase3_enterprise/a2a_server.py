@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextvars
+import inspect
 import json
 import os
 import re
+import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -42,11 +45,38 @@ OPS_CARD_PATH = PHASE3_DIR / "ops_agent_card.json"
 AGENT_CARD_V03_WELL_KNOWN_PATH = "/.well-known/agent.json"
 JSONRPC_SEND_METHODS = frozenset({"SendMessage", "message/send"})
 VALID_LOB_PROFILES = frozenset({"finance", "ops", "all"})
+DEFAULT_OPS_MODEL_ID = "gemini-4-neon"
+DEFAULT_SPANNER_DATABASE_ID = "guoglestore"
 _V03_TO_V10_ROLE = {"user": "ROLE_USER", "agent": "ROLE_AGENT"}
 _V10_TO_V03_ROLE = {"ROLE_USER": "user", "ROLE_AGENT": "agent"}
+_REQUEST_TRACE_ID: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "guoglestore_request_trace_id", default=""
+)
 
 LiveAgentHook = Callable[[str], str]
 LiveOpsHook = Callable[[str], OpsAgentResponse]
+
+
+def _extract_trace_id(scope: dict[str, Any]) -> str:
+    headers = {
+        k.decode("latin-1").lower(): v.decode("latin-1").strip()
+        for k, v in scope.get("headers", [])
+    }
+    cloud_trace = headers.get("x-cloud-trace-context", "")
+    if cloud_trace:
+        trace_part = cloud_trace.split("/", 1)[0].strip()
+        if trace_part:
+            return trace_part
+    traceparent = headers.get("traceparent", "")
+    if traceparent:
+        parts = traceparent.split("-")
+        if len(parts) >= 2 and parts[1].strip():
+            return parts[1].strip()
+    return uuid.uuid4().hex
+
+
+def _current_trace_id() -> str:
+    return _REQUEST_TRACE_ID.get() or uuid.uuid4().hex
 
 
 def _resolve_lob_profile(lob_profile: str | None = None) -> str:
@@ -234,15 +264,15 @@ class GuogleStoreA2AExecutor(AgentExecutor):
     def __init__(
         self,
         *,
-        graph_engine: LocalSupplyGraphEngine | None = None,
-        action_store: ActionProposalStore | None = None,
+        graph_engine: Any = None,
+        action_store: Any = None,
         ground_truth: dict[str, Any] | None = None,
         live_agent_hook: LiveAgentHook | None = None,
         live_ops_hook: LiveOpsHook | None = None,
         lob_profile: str = "all",
     ) -> None:
         self.graph_engine = graph_engine
-        self.action_store = action_store or ActionProposalStore()
+        self.action_store = action_store if action_store is not None else ActionProposalStore()
         self.ground_truth = ground_truth
         self.live_agent_hook = live_agent_hook
         self.live_ops_hook = live_ops_hook
@@ -295,6 +325,7 @@ class GuogleStoreA2AExecutor(AgentExecutor):
 
     def _route_ops_local_request(self, user_text: str) -> dict[str, Any] | None:
         lower = user_text.lower()
+        trace_id = _current_trace_id()
 
         if any(token in lower for token in ("settlement", "hold", "정산 보류", "정산보류")):
             supplier_match = re.search(r"(SUP-[A-Z]+-\d+)", user_text)
@@ -309,6 +340,7 @@ class GuogleStoreA2AExecutor(AgentExecutor):
                 evidence_query_id="local-blast-radius-2026-08",
                 idempotency_key=_extract_idempotency_key(user_text, "a2a-hold"),
                 proposed_by="a2a-server",
+                trace_id=trace_id,
             )
             return {
                 "skill": "hitl_action_proposal",
@@ -318,7 +350,7 @@ class GuogleStoreA2AExecutor(AgentExecutor):
 
         if any(token in lower for token in ("coupon", "쿠폰")):
             if self.graph_engine is None:
-                raise RuntimeError("LocalSupplyGraphEngine is not configured.")
+                raise RuntimeError("Supply graph engine is not configured.")
             report = self.graph_engine.run_blast_radius()
             draft, created = propose_vip_coupon(
                 self.action_store,
@@ -328,6 +360,7 @@ class GuogleStoreA2AExecutor(AgentExecutor):
                 evidence_query_id="local-blast-radius-2026-08",
                 idempotency_key=_extract_idempotency_key(user_text, "a2a-coupon"),
                 proposed_by="a2a-server",
+                trace_id=trace_id,
             )
             return {
                 "skill": "hitl_action_proposal",
@@ -340,7 +373,7 @@ class GuogleStoreA2AExecutor(AgentExecutor):
             for token in ("blast", "radius", "supply", "sibling", "공급망", "연쇄", "sku-elec-001")
         ):
             if self.graph_engine is None:
-                raise RuntimeError("LocalSupplyGraphEngine is not configured.")
+                raise RuntimeError("Supply graph engine is not configured.")
             report = self.graph_engine.run_blast_radius()
             return {
                 "skill": "supply_blast_radius",
@@ -530,24 +563,60 @@ def _format_v10_to_v03(result_dict: dict[str, Any]) -> dict[str, Any]:
 
 
 def _build_live_ops_hook(
-    graph_engine: LocalSupplyGraphEngine | None,
-    action_store: ActionProposalStore,
+    graph_engine: Any,
+    action_store: Any,
 ) -> LiveOpsHook:
-    from phase2_agent.agent import DEFAULT_LOCATION, DEFAULT_MODEL_ID
+    from phase2_agent.agent import DEFAULT_LOCATION
 
-    model_id = os.environ.get("GEMINI_MODEL_ID", DEFAULT_MODEL_ID).strip() or DEFAULT_MODEL_ID
+    model_id = (
+        os.environ.get("OPS_GEMINI_MODEL_ID", "").strip()
+        or os.environ.get("GEMINI_MODEL_ID", "").strip()
+        or DEFAULT_OPS_MODEL_ID
+    )
     location = os.environ.get("VERTEX_LOCATION", DEFAULT_LOCATION).strip() or DEFAULT_LOCATION
+    accepts_trace_id = "trace_id" in inspect.signature(run_ops_agent).parameters
 
     def _invoke(question: str) -> OpsAgentResponse:
+        extra_kwargs: dict[str, Any] = {}
+        if accepts_trace_id:
+            extra_kwargs["trace_id"] = _current_trace_id()
         return run_ops_agent(
             question,
             graph_engine=graph_engine,
             action_store=action_store,
             model_id=model_id,
             location=location,
+            **extra_kwargs,
         )
 
     return _invoke
+
+
+def _build_live_spanner_backends() -> tuple[Any, Any]:
+    from phase3_enterprise.spanner_live import (
+        SpannerActionProposalStore,
+        SpannerGraphEngine,
+    )
+
+    project_id = os.environ.get("GOOGLE_CLOUD_PROJECT", "").strip()
+    instance_id = os.environ.get("SPANNER_INSTANCE_ID", "").strip()
+    database_id = (
+        os.environ.get("SPANNER_DATABASE_ID", DEFAULT_SPANNER_DATABASE_ID).strip()
+        or DEFAULT_SPANNER_DATABASE_ID
+    )
+    if not project_id:
+        raise ValueError("GOOGLE_CLOUD_PROJECT is required when SPANNER_INSTANCE_ID is set.")
+    graph_engine = SpannerGraphEngine(
+        project_id=project_id,
+        instance_id=instance_id,
+        database_id=database_id,
+    )
+    action_store = SpannerActionProposalStore(
+        project_id=project_id,
+        instance_id=instance_id,
+        database_id=database_id,
+    )
+    return graph_engine, action_store
 
 
 def create_a2a_asgi_app(
@@ -567,15 +636,31 @@ def create_a2a_asgi_app(
         resolved_executor = executor
     else:
         live_enabled = _is_live_mode_enabled()
+        spanner_instance_id = os.environ.get("SPANNER_INSTANCE_ID", "").strip()
         live_hook = (
             _run_live_retail_agent
             if (live_enabled and resolved_profile in {"finance", "all"})
             else None
         )
-        resolved_executor = GuogleStoreA2AExecutor.from_local_artifacts(
-            live_agent_hook=live_hook,
-            lob_profile=resolved_profile,
-        )
+        if live_enabled and spanner_instance_id and resolved_profile in {"ops", "all"}:
+            graph_engine, action_store = _build_live_spanner_backends()
+            truth = (
+                json.loads(DEFAULT_TRUTH_PATH.read_text(encoding="utf-8"))
+                if DEFAULT_TRUTH_PATH.is_file()
+                else None
+            )
+            resolved_executor = GuogleStoreA2AExecutor(
+                graph_engine=graph_engine,
+                action_store=action_store,
+                ground_truth=truth,
+                live_agent_hook=live_hook,
+                lob_profile=resolved_profile,
+            )
+        else:
+            resolved_executor = GuogleStoreA2AExecutor.from_local_artifacts(
+                live_agent_hook=live_hook,
+                lob_profile=resolved_profile,
+            )
         if live_enabled and resolved_profile == "ops":
             resolved_executor.live_ops_hook = _build_live_ops_hook(
                 resolved_executor.graph_engine,
@@ -587,11 +672,19 @@ def create_a2a_asgi_app(
         agent_card=agent_card,
     )
 
-    async def _dispatch_send_message(params_dict: dict[str, Any]) -> dict[str, Any]:
+    async def _dispatch_send_message(
+        params_dict: dict[str, Any],
+        *,
+        trace_id: str = "",
+    ) -> dict[str, Any]:
         is_v03 = _is_v03_params(params_dict)
         v10_params = _normalize_v03_to_v10(params_dict) if is_v03 else params_dict
         send_req = ParseDict(v10_params, SendMessageRequest(), ignore_unknown_fields=is_v03)
-        result = await request_handler.on_message_send(send_req, ServerCallContext())
+        token = _REQUEST_TRACE_ID.set(trace_id or uuid.uuid4().hex)
+        try:
+            result = await request_handler.on_message_send(send_req, ServerCallContext())
+        finally:
+            _REQUEST_TRACE_ID.reset(token)
         result_dict = MessageToDict(result)
         return _format_v10_to_v03(result_dict) if is_v03 else result_dict
 
@@ -628,9 +721,10 @@ def create_a2a_asgi_app(
 
         if method == "POST" and path in ("/message:send", "/v1/message:send"):
             raw_body = await _read_asgi_body(receive)
+            trace_id = _extract_trace_id(scope)
             try:
                 body = json.loads(raw_body.decode("utf-8"))
-                result_dict = await _dispatch_send_message(body)
+                result_dict = await _dispatch_send_message(body, trace_id=trace_id)
             except (json.JSONDecodeError, ParseError, ValueError) as exc:
                 await _send_json_response(send, 400, {"error": str(exc)})
                 return
@@ -639,6 +733,7 @@ def create_a2a_asgi_app(
 
         if method == "POST" and path in ("/", "/rpc"):
             raw_body = await _read_asgi_body(receive)
+            trace_id = _extract_trace_id(scope)
             try:
                 rpc_req = json.loads(raw_body.decode("utf-8"))
             except json.JSONDecodeError as exc:
@@ -668,7 +763,10 @@ def create_a2a_asgi_app(
                 return
 
             try:
-                result_dict = await _dispatch_send_message(rpc_req.get("params", {}))
+                result_dict = await _dispatch_send_message(
+                    rpc_req.get("params", {}),
+                    trace_id=trace_id,
+                )
             except (ParseError, ValueError) as exc:
                 await _send_json_response(
                     send,
