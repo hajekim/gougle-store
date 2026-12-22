@@ -13,6 +13,11 @@ import httpx
 from phase3_enterprise.a2a_server import build_v03_agent_card
 
 DEFAULT_DISPLAY_NAME = "GuogleStore Retail Agent"
+DEFAULT_DISPLAY_NAMES_BY_PROFILE = {
+    "all": DEFAULT_DISPLAY_NAME,
+    "finance": "GuogleStore Finance Agent",
+    "ops": "GuogleStore Ops Agent",
+}
 DEFAULT_DESCRIPTION = (
     "Korean retail analytics agent (BigQuery AGENTS schema + OKF v0.3 governance), "
     "supply-chain Blast Radius graph analysis, and CQRS HITL operational proposals."
@@ -44,16 +49,27 @@ def _agents_collection_url(project_id: str, app_id: str, location: str = DEFAULT
 def build_agent_payload(
     *,
     cloud_run_url: str,
-    display_name: str = DEFAULT_DISPLAY_NAME,
-    description: str = DEFAULT_DESCRIPTION,
+    display_name: str | None = None,
+    description: str | None = None,
+    lob_profile: str = "all",
 ) -> dict[str, Any]:
     """Build the Discovery Engine v1alpha Agent resource using a2aAgentDefinition (v0.3.0)."""
-    card = build_v03_agent_card(base_url=cloud_run_url)
-    card["name"] = display_name
-    card["description"] = description
+    card = build_v03_agent_card(base_url=cloud_run_url, lob_profile=lob_profile)
+    resolved_display_name = (
+        display_name
+        if display_name
+        else DEFAULT_DISPLAY_NAMES_BY_PROFILE.get(lob_profile, DEFAULT_DISPLAY_NAME)
+    )
+    resolved_description = (
+        description
+        if description
+        else (DEFAULT_DESCRIPTION if lob_profile == "all" else card["description"])
+    )
+    card["name"] = resolved_display_name
+    card["description"] = resolved_description
     return {
-        "displayName": display_name,
-        "description": description,
+        "displayName": resolved_display_name,
+        "description": resolved_description,
         "state": "ENABLED",
         "a2aAgentDefinition": {
             "jsonAgentCard": json.dumps(card, ensure_ascii=False, indent=2),
@@ -71,9 +87,10 @@ def register_or_update_agent(
     project_id: str,
     app_id: str,
     cloud_run_url: str,
-    display_name: str = DEFAULT_DISPLAY_NAME,
-    description: str = DEFAULT_DESCRIPTION,
+    display_name: str | None = None,
+    description: str | None = None,
     location: str = DEFAULT_LOCATION,
+    lob_profile: str = "all",
 ) -> dict[str, Any]:
     """Create or patch the GuogleStore A2A agent in the target Gemini Enterprise app."""
     token = _get_access_token()
@@ -87,14 +104,16 @@ def register_or_update_agent(
         cloud_run_url=cloud_run_url,
         display_name=display_name,
         description=description,
+        lob_profile=lob_profile,
     )
+    resolved_display_name = payload["displayName"]
 
     with httpx.Client(timeout=30.0) as client:
         list_resp = client.get(base_url, headers=headers)
         list_resp.raise_for_status()
         existing_agents = list_resp.json().get("agents", [])
         existing = next(
-            (a for a in existing_agents if a.get("displayName") == display_name),
+            (a for a in existing_agents if a.get("displayName") == resolved_display_name),
             None,
         )
 
@@ -174,8 +193,15 @@ def main() -> None:
         help="Live Cloud Run A2A service URL (defaults to A2A_PUBLIC_URL env var).",
     )
     parser.add_argument(
+        "--lob-profile",
+        choices=["finance", "ops", "all"],
+        default=os.environ.get("LOB_PROFILE", "all"),
+        help="LoB Agent Card profile to register (finance, ops, or all).",
+    )
+    parser.add_argument(
         "--display-name",
-        default=os.environ.get("GEMINI_ENTERPRISE_AGENT_DISPLAY_NAME", DEFAULT_DISPLAY_NAME),
+        default=os.environ.get("GEMINI_ENTERPRISE_AGENT_DISPLAY_NAME", ""),
+        help="Agent display name (defaults to profile-specific GuogleStore name).",
     )
     parser.add_argument(
         "--location",
@@ -194,8 +220,9 @@ def main() -> None:
         project_id=args.project_id,
         app_id=args.app_id,
         cloud_run_url=args.cloud_run_url,
-        display_name=args.display_name,
+        display_name=args.display_name or None,
         location=args.location,
+        lob_profile=args.lob_profile,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

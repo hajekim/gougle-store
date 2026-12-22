@@ -27,7 +27,8 @@ RUN pip install --no-cache-dir --upgrade pip setuptools wheel \
         "pyyaml>=6.0.2" \
         "httpx>=0.28.0" \
         "uvicorn>=0.34.0" \
-    && python -m phase1_data.generate_data
+    && python -m phase1_data.generate_data \
+    && python -m phase1_data.validate_okf okf_bundle --require-all-tiers --manifest-out generated/okf_manifest.json
 
 EXPOSE 8080
 

@@ -33,14 +33,29 @@ from phase3_enterprise.action_subgraph import (
     propose_vip_coupon,
 )
 from phase3_enterprise.local_graph_engine import DEFAULT_CSV_DIR, LocalSupplyGraphEngine
+from phase3_enterprise.ops_agent import OpsAgentResponse, run_ops_agent
 
-DEFAULT_TRUTH_PATH = Path(__file__).resolve().parent.parent / "generated" / "expected_ground_truth.json"
+PHASE3_DIR = Path(__file__).resolve().parent
+DEFAULT_TRUTH_PATH = PHASE3_DIR.parent / "generated" / "expected_ground_truth.json"
+FINANCE_CARD_PATH = PHASE3_DIR / "finance_agent_card.json"
+OPS_CARD_PATH = PHASE3_DIR / "ops_agent_card.json"
 AGENT_CARD_V03_WELL_KNOWN_PATH = "/.well-known/agent.json"
 JSONRPC_SEND_METHODS = frozenset({"SendMessage", "message/send"})
+VALID_LOB_PROFILES = frozenset({"finance", "ops", "all"})
 _V03_TO_V10_ROLE = {"user": "ROLE_USER", "agent": "ROLE_AGENT"}
 _V10_TO_V03_ROLE = {"ROLE_USER": "user", "ROLE_AGENT": "agent"}
 
 LiveAgentHook = Callable[[str], str]
+LiveOpsHook = Callable[[str], OpsAgentResponse]
+
+
+def _resolve_lob_profile(lob_profile: str | None = None) -> str:
+    resolved = (lob_profile if lob_profile is not None else os.environ.get("LOB_PROFILE", "all")).strip().lower()
+    if resolved not in VALID_LOB_PROFILES:
+        raise ValueError(
+            f"Unsupported LOB_PROFILE {resolved!r}; expected one of {sorted(VALID_LOB_PROFILES)}."
+        )
+    return resolved
 
 
 def _is_live_mode_enabled() -> bool:
@@ -91,36 +106,53 @@ def _resolve_request_base_url(scope: dict[str, Any], explicit_base_url: str | No
     return _resolve_public_url()
 
 
-def build_agent_card(base_url: str | None = None) -> AgentCard:
-    """Build the A2A v1.0 AgentCard for GuogleStore Enterprise Retail Agent."""
+def _load_card_metadata(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _build_skill_from_dict(skill: dict[str, Any]) -> AgentSkill:
+    return AgentSkill(
+        id=skill["id"],
+        name=skill["name"],
+        description=skill["description"],
+        tags=list(skill.get("tags", [])),
+        examples=list(skill.get("examples", [])),
+    )
+
+
+def build_agent_card(
+    base_url: str | None = None,
+    lob_profile: str = "all",
+) -> AgentCard:
+    """Build the A2A v1.0 AgentCard for GuogleStore (all, finance, or ops LoB profile)."""
+    profile = _resolve_lob_profile(lob_profile)
     root_url = _resolve_public_url(base_url)
-    return AgentCard(
-        name="GuogleStore Enterprise Retail Agent",
-        description=(
+
+    if profile == "finance":
+        finance_meta = _load_card_metadata(FINANCE_CARD_PATH)
+        name = "GuogleStore Finance Agent"
+        description = finance_meta["description"]
+        skills = [
+            _build_skill_from_dict(s)
+            for s in finance_meta.get("skills", [])
+            if s.get("id") == "retail_analytics"
+        ]
+    elif profile == "ops":
+        ops_meta = _load_card_metadata(OPS_CARD_PATH)
+        name = "GuogleStore Ops Agent"
+        description = ops_meta["description"]
+        skills = [
+            _build_skill_from_dict(s)
+            for s in ops_meta.get("skills", [])
+            if s.get("id") in {"supply_blast_radius", "hitl_action_proposal"}
+        ]
+    else:
+        name = "GuogleStore Enterprise Retail Agent"
+        description = (
             "Korean retail analytics (BigQuery AGENTS + OKF v0.3), supply-chain "
             "Blast Radius graph traversal, and CQRS HITL action proposal drafting."
-        ),
-        version="1.0.0",
-        supported_interfaces=[
-            AgentInterface(
-                url=f"{root_url}/",
-                protocol_binding="JSONRPC",
-                protocol_version=PROTOCOL_VERSION_1_0,
-            ),
-            AgentInterface(
-                url=root_url,
-                protocol_binding="HTTP+JSON",
-                protocol_version=PROTOCOL_VERSION_1_0,
-            ),
-        ],
-        capabilities=AgentCapabilities(
-            streaming=False,
-            push_notifications=False,
-            extended_agent_card=False,
-        ),
-        default_input_modes=["text/plain", "application/json"],
-        default_output_modes=["text/plain", "application/json"],
-        skills=[
+        )
+        skills = [
             AgentSkill(
                 id="retail_analytics",
                 name="Korean Retail Analytics",
@@ -159,7 +191,32 @@ def build_agent_card(base_url: str | None = None) -> AgentCard:
                     "영향 VIP 고객 대상 20000원 사과 쿠폰 승인 초안을 생성해줘",
                 ],
             ),
+        ]
+
+    return AgentCard(
+        name=name,
+        description=description,
+        version="1.0.0",
+        supported_interfaces=[
+            AgentInterface(
+                url=f"{root_url}/",
+                protocol_binding="JSONRPC",
+                protocol_version=PROTOCOL_VERSION_1_0,
+            ),
+            AgentInterface(
+                url=root_url,
+                protocol_binding="HTTP+JSON",
+                protocol_version=PROTOCOL_VERSION_1_0,
+            ),
         ],
+        capabilities=AgentCapabilities(
+            streaming=False,
+            push_notifications=False,
+            extended_agent_card=False,
+        ),
+        default_input_modes=["text/plain", "application/json"],
+        default_output_modes=["text/plain", "application/json"],
+        skills=skills,
     )
 
 
@@ -181,11 +238,15 @@ class GuogleStoreA2AExecutor(AgentExecutor):
         action_store: ActionProposalStore | None = None,
         ground_truth: dict[str, Any] | None = None,
         live_agent_hook: LiveAgentHook | None = None,
+        live_ops_hook: LiveOpsHook | None = None,
+        lob_profile: str = "all",
     ) -> None:
         self.graph_engine = graph_engine
         self.action_store = action_store or ActionProposalStore()
         self.ground_truth = ground_truth
         self.live_agent_hook = live_agent_hook
+        self.live_ops_hook = live_ops_hook
+        self.lob_profile = _resolve_lob_profile(lob_profile)
 
     @classmethod
     def from_local_artifacts(
@@ -195,6 +256,8 @@ class GuogleStoreA2AExecutor(AgentExecutor):
         truth_path: Path | None = None,
         action_store: ActionProposalStore | None = None,
         live_agent_hook: LiveAgentHook | None = None,
+        live_ops_hook: LiveOpsHook | None = None,
+        lob_profile: str = "all",
     ) -> GuogleStoreA2AExecutor:
         """Initialize executor synchronously from local Phase 1 CSVs and ground truth."""
         engine = LocalSupplyGraphEngine.from_csv_dir(csv_dir or DEFAULT_CSV_DIR)
@@ -207,9 +270,30 @@ class GuogleStoreA2AExecutor(AgentExecutor):
             action_store=action_store,
             ground_truth=truth,
             live_agent_hook=live_agent_hook,
+            live_ops_hook=live_ops_hook,
+            lob_profile=lob_profile,
         )
 
-    def _route_local_request(self, user_text: str) -> dict[str, Any]:
+    def _route_finance_request(self, user_text: str) -> dict[str, Any]:
+        if self.live_agent_hook is not None:
+            return {
+                "skill": "retail_analytics",
+                "mode": "live_agent_hook",
+                "answer": self.live_agent_hook(user_text),
+            }
+        aug_totals = (
+            self.ground_truth.get("monthly_totals", {}).get("2026-08-01")
+            if self.ground_truth
+            else None
+        )
+        return {
+            "skill": "retail_analytics",
+            "mode": "local_deterministic",
+            "aug_2026_totals": aug_totals,
+            "query": user_text,
+        }
+
+    def _route_ops_local_request(self, user_text: str) -> dict[str, Any] | None:
         lower = user_text.lower()
 
         if any(token in lower for token in ("settlement", "hold", "정산 보류", "정산보류")):
@@ -263,24 +347,35 @@ class GuogleStoreA2AExecutor(AgentExecutor):
                 "report": report.model_dump(),
             }
 
-        if self.live_agent_hook is not None:
+        return None
+
+    def _route_local_request(self, user_text: str) -> dict[str, Any]:
+        if self.lob_profile == "finance":
+            return self._route_finance_request(user_text)
+
+        if self.lob_profile == "ops":
+            if self.live_ops_hook is not None:
+                resp = self.live_ops_hook(user_text)
+                return {
+                    "mode": "live_agent_hook",
+                    "answer": resp.answer_md,
+                    "structured": resp.model_dump(),
+                }
+            ops_result = self._route_ops_local_request(user_text)
+            if ops_result is not None:
+                return ops_result
             return {
-                "skill": "retail_analytics",
-                "mode": "live_agent_hook",
-                "answer": self.live_agent_hook(user_text),
+                "skill": "ops_lob",
+                "mode": "local_deterministic",
+                "status": "refused_out_of_scope",
+                "redirect_agent": "finance_agent",
+                "answer": "월별 GMV·순매출 집계는 GuogleStore Finance Agent 소관입니다.",
             }
 
-        aug_totals = (
-            self.ground_truth.get("monthly_totals", {}).get("2026-08-01")
-            if self.ground_truth
-            else None
-        )
-        return {
-            "skill": "retail_analytics",
-            "mode": "local_deterministic",
-            "aug_2026_totals": aug_totals,
-            "query": user_text,
-        }
+        ops_result = self._route_ops_local_request(user_text)
+        if ops_result is not None:
+            return ops_result
+        return self._route_finance_request(user_text)
 
     async def execute(
         self,
@@ -338,10 +433,13 @@ async def _send_json_response(
     await send({"type": "http.response.body", "body": raw})
 
 
-def build_v03_agent_card(base_url: str | None = None) -> dict[str, Any]:
+def build_v03_agent_card(
+    base_url: str | None = None,
+    lob_profile: str = "all",
+) -> dict[str, Any]:
     """Build an A2A v0.3.0 AgentCard dict compatible with Gemini Enterprise a2aAgentDefinition."""
     root_url = _resolve_public_url(base_url)
-    v1_card = MessageToDict(build_agent_card(base_url=root_url))
+    v1_card = MessageToDict(build_agent_card(base_url=root_url, lob_profile=lob_profile))
     return {
         "name": v1_card["name"],
         "description": v1_card["description"],
@@ -431,17 +529,58 @@ def _format_v10_to_v03(result_dict: dict[str, Any]) -> dict[str, Any]:
     return formatted
 
 
+def _build_live_ops_hook(
+    graph_engine: LocalSupplyGraphEngine | None,
+    action_store: ActionProposalStore,
+) -> LiveOpsHook:
+    from phase2_agent.agent import DEFAULT_LOCATION, DEFAULT_MODEL_ID
+
+    model_id = os.environ.get("GEMINI_MODEL_ID", DEFAULT_MODEL_ID).strip() or DEFAULT_MODEL_ID
+    location = os.environ.get("VERTEX_LOCATION", DEFAULT_LOCATION).strip() or DEFAULT_LOCATION
+
+    def _invoke(question: str) -> OpsAgentResponse:
+        return run_ops_agent(
+            question,
+            graph_engine=graph_engine,
+            action_store=action_store,
+            model_id=model_id,
+            location=location,
+        )
+
+    return _invoke
+
+
 def create_a2a_asgi_app(
     *,
     base_url: str | None = None,
     executor: GuogleStoreA2AExecutor | None = None,
+    lob_profile: str | None = None,
 ) -> Callable[[dict[str, Any], Any, Any], Awaitable[None]]:
     """Create a lightweight ASGI 3.0 A2A v1.0 + v0.3.0 server powered by a2a-sdk."""
-    agent_card = build_agent_card(base_url=base_url)
-    live_hook = _run_live_retail_agent if _is_live_mode_enabled() else None
-    resolved_executor = executor or GuogleStoreA2AExecutor.from_local_artifacts(
-        live_agent_hook=live_hook
+    resolved_profile = (
+        _resolve_lob_profile(lob_profile)
+        if lob_profile is not None
+        else (executor.lob_profile if executor is not None else _resolve_lob_profile())
     )
+    agent_card = build_agent_card(base_url=base_url, lob_profile=resolved_profile)
+    if executor is not None:
+        resolved_executor = executor
+    else:
+        live_enabled = _is_live_mode_enabled()
+        live_hook = (
+            _run_live_retail_agent
+            if (live_enabled and resolved_profile in {"finance", "all"})
+            else None
+        )
+        resolved_executor = GuogleStoreA2AExecutor.from_local_artifacts(
+            live_agent_hook=live_hook,
+            lob_profile=resolved_profile,
+        )
+        if live_enabled and resolved_profile == "ops":
+            resolved_executor.live_ops_hook = _build_live_ops_hook(
+                resolved_executor.graph_engine,
+                resolved_executor.action_store,
+            )
     request_handler = DefaultRequestHandler(
         agent_executor=resolved_executor,
         task_store=InMemoryTaskStore(),
@@ -470,13 +609,21 @@ def create_a2a_asgi_app(
         if method == "GET" and path == AGENT_CARD_WELL_KNOWN_PATH:
             resolved_url = _resolve_request_base_url(scope, base_url)
             await _send_json_response(
-                send, 200, MessageToDict(build_agent_card(base_url=resolved_url))
+                send,
+                200,
+                MessageToDict(
+                    build_agent_card(base_url=resolved_url, lob_profile=resolved_profile)
+                ),
             )
             return
 
         if method == "GET" and path == AGENT_CARD_V03_WELL_KNOWN_PATH:
             resolved_url = _resolve_request_base_url(scope, base_url)
-            await _send_json_response(send, 200, build_v03_agent_card(base_url=resolved_url))
+            await _send_json_response(
+                send,
+                200,
+                build_v03_agent_card(base_url=resolved_url, lob_profile=resolved_profile),
+            )
             return
 
         if method == "POST" and path in ("/message:send", "/v1/message:send"):

@@ -508,3 +508,164 @@ def test_separate_lob_agent_cards_schema_scopes_and_non_goals() -> None:
     ]["scopes"]
     assert "https://www.googleapis.com/auth/spanner.data" in ops_scopes
     assert "https://www.googleapis.com/auth/bigquery.readonly" not in ops_scopes
+
+
+def test_lob_profile_finance_and_ops_cards_and_routing_isolation() -> None:
+    from phase3_enterprise.ops_agent import OpsAgentResponse
+    from phase3_enterprise.register_gemini_enterprise import build_agent_payload
+
+    finance_store = ActionProposalStore()
+    ops_store = ActionProposalStore()
+    finance_executor = GuogleStoreA2AExecutor.from_local_artifacts(
+        action_store=finance_store,
+        lob_profile="finance",
+        live_agent_hook=lambda q: f"Finance hook: {q}",
+    )
+    ops_executor = GuogleStoreA2AExecutor.from_local_artifacts(
+        action_store=ops_store,
+        lob_profile="ops",
+        live_ops_hook=lambda q: OpsAgentResponse(
+            status="draft_proposed",
+            answer_md=f"Ops hook answer for: {q}",
+            cited_policies=["policies/supply-recall-settlement-hold.md"],
+            proposal_id="PROP-TEST-001",
+            proposal_status="PENDING_APPROVAL",
+            evidence_query_id="GRAPH-BR-SKU-ELEC-001-2026-08-001",
+            required_approver_roles=["md-lead", "finance-controller"],
+        ),
+    )
+    ops_local_executor = GuogleStoreA2AExecutor.from_local_artifacts(
+        action_store=ops_store,
+        lob_profile="ops",
+    )
+
+    finance_app = create_a2a_asgi_app(
+        base_url="https://finance-test.a.run.app",
+        executor=finance_executor,
+    )
+    ops_app = create_a2a_asgi_app(
+        base_url="https://ops-test.a.run.app",
+        executor=ops_executor,
+    )
+    ops_local_app = create_a2a_asgi_app(
+        base_url="https://ops-local.a.run.app",
+        executor=ops_local_executor,
+    )
+
+    async def _run_lob_checks() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=finance_app),
+            base_url="https://finance-test.a.run.app",
+        ) as fin_client:
+            fin_card = (await fin_client.get("/.well-known/agent-card.json")).json()
+            assert fin_card["name"] == "GuogleStore Finance Agent"
+            assert "Non-goal:" in fin_card["description"]
+            assert [s["id"] for s in fin_card["skills"]] == ["retail_analytics"]
+
+            # Even with Blast Radius / settlement keywords, finance profile never invokes ops branches.
+            fin_resp = await fin_client.post(
+                "/",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": "fin-iso-1",
+                    "method": "message/send",
+                    "params": {
+                        "message": {
+                            "messageId": "m-fin-1",
+                            "role": "ROLE_USER",
+                            "parts": [{"text": "SUP-OEM-01 settlement hold 15000000 blast radius"}],
+                        }
+                    },
+                },
+            )
+            fin_payload = json.loads(fin_resp.json()["result"]["parts"][0]["text"])
+            assert fin_payload["skill"] == "retail_analytics"
+            assert fin_payload["mode"] == "live_agent_hook"
+            assert "Finance hook:" in fin_payload["answer"]
+            assert len(finance_store.list_proposals()) == 0
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=ops_app),
+            base_url="https://ops-test.a.run.app",
+        ) as ops_client:
+            ops_card = (await ops_client.get("/.well-known/agent-card.json")).json()
+            assert ops_card["name"] == "GuogleStore Ops Agent"
+            assert "Non-goal:" in ops_card["description"]
+            assert [s["id"] for s in ops_card["skills"]] == [
+                "supply_blast_radius",
+                "hitl_action_proposal",
+            ]
+
+            # v0.3 message/send unwraps clean markdown answer for Gemini Enterprise.
+            ops_v03 = await ops_client.post(
+                "/",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": "ops-live-1",
+                    "method": "message/send",
+                    "params": {
+                        "message": {
+                            "kind": "message",
+                            "messageId": "m-ops-1",
+                            "role": "user",
+                            "parts": [{"kind": "text", "text": "SUP-OEM-01 정산 보류 15000000원"}],
+                        }
+                    },
+                },
+            )
+            assert ops_v03.status_code == 200
+            assert ops_v03.json()["result"]["parts"][0]["text"] == (
+                "Ops hook answer for: SUP-OEM-01 정산 보류 15000000원"
+            )
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=ops_local_app),
+            base_url="https://ops-local.a.run.app",
+        ) as ops_local_client:
+            # Finance query sent to Ops local fallback must refuse out-of-scope, never return GMV totals.
+            oos_resp = await ops_local_client.post(
+                "/",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": "ops-oos-1",
+                    "method": "message/send",
+                    "params": {
+                        "message": {
+                            "messageId": "m-ops-oos",
+                            "role": "ROLE_USER",
+                            "parts": [{"text": "2026년 8월 GMV와 순매출 알려줘"}],
+                        }
+                    },
+                },
+            )
+            oos_payload = json.loads(oos_resp.json()["result"]["parts"][0]["text"])
+            assert oos_payload["status"] == "refused_out_of_scope"
+            assert oos_payload["redirect_agent"] == "finance_agent"
+            assert "aug_2026_totals" not in oos_payload
+
+    try:
+        asyncio.run(_run_lob_checks())
+    finally:
+        finance_store.close()
+        ops_store.close()
+
+    fin_reg = build_agent_payload(
+        cloud_run_url="https://finance-test.a.run.app",
+        lob_profile="finance",
+    )
+    assert fin_reg["displayName"] == "GuogleStore Finance Agent"
+    fin_reg_card = json.loads(fin_reg["a2aAgentDefinition"]["jsonAgentCard"])
+    assert [s["id"] for s in fin_reg_card["skills"]] == ["retail_analytics"]
+    assert "Non-goal:" in fin_reg_card["description"]
+
+    ops_reg = build_agent_payload(
+        cloud_run_url="https://ops-test.a.run.app",
+        lob_profile="ops",
+    )
+    assert ops_reg["displayName"] == "GuogleStore Ops Agent"
+    ops_reg_card = json.loads(ops_reg["a2aAgentDefinition"]["jsonAgentCard"])
+    assert [s["id"] for s in ops_reg_card["skills"]] == [
+        "supply_blast_radius",
+        "hitl_action_proposal",
+    ]
+    assert "Non-goal:" in ops_reg_card["description"]
