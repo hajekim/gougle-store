@@ -1,11 +1,17 @@
-# Phase 3: Spanner Graph, CQRS HITL Action Subgraph, and Gemini Enterprise A2A v1.0
+# Phase 3: Runtime Deployment, Gemini Enterprise A2A (Part 5) & Spanner Graph / CQRS HITL (Part 6)
 
-This package implements the Part 5 enterprise extension layer for GuogleStore:
+This package implements the **Parts 5 & 6** enterprise deployment and domain expansion layers for GuogleStore:
 
-1. **Spanner Graph DDL & ISO GQL** (`spanner_graph_schema.sql`, `spanner_blast_radius.gql`)
-2. **Local Zero-Billing Graph Engine** (`local_graph_engine.py`, `networkx==3.7`)
-3. **CQRS Write Plane + LangGraph HITL Subgraph** (`action_subgraph.py`)
-4. **A2A Protocol v1.0 Server & Gemini Enterprise Registration Assets** (`a2a_server.py`, `gemini_enterprise_agent_card.json`)
+1. **Cloud Run & Vertex AI Agent Engine Deployment + Gemini Enterprise A2A (Part 5)**:
+   - `a2a_server.py`, `Dockerfile`, `deploy_cloud_run.sh` (dual A2A `v0.3.0 + v1.0` ASGI server)
+   - `deploy_agent_engine_a2a.py` (Vertex AI Agent Engine `A2aAgent`, no ADK required)
+   - `adk_wrapper_reference.py` (Google ADK `BaseAgent`/`AdkApp` reference wrapper for native `adkAgentDefinition`)
+   - `register_gemini_enterprise.py`, `gemini_enterprise_agent_card.json` (Discovery Engine registration + OAuth 2.0 3LO production template)
+2. **Spanner Graph DDL & ISO GQL + Local Zero-Billing Graph Engine (Part 6)**:
+   - `spanner_graph_schema.sql`, `spanner_blast_radius.gql` (`SharedComponents` `COMP-BATT-L9` + 3-level supplier Blast Radius)
+   - `local_graph_engine.py` (`networkx==3.7`)
+3. **CQRS Write Plane + LangGraph HITL Subgraph (Part 6)**:
+   - `action_subgraph.py` (Merchandising/QA & VIP CS Operations LoB)
 
 ---
 
@@ -41,14 +47,14 @@ Keep fixed-depth 2-3 table analytical aggregations in BigQuery SQL. Promote oper
 
 ---
 
-## 3. Gemini Enterprise A2A v1.0 Registration & Identity Propagation
+## 3. Gemini Enterprise A2A (`v0.3.0` + `v1.0`) Registration & Identity Propagation
 
-1. Deploy `phase3_enterprise.a2a_server` behind HTTPS on Cloud Run (`<CLOUD_RUN_URL>`).
-2. Publish `/.well-known/agent-card.json` using `gemini_enterprise_agent_card.json` as the production template (replace `<CLOUD_RUN_URL>` and `<ORG>` via deployment env/config, never hardcoding personal IDs).
-3. Register the agent in **Gemini Enterprise** via **Custom agent via A2A** (`protocolVersion: "1.0"`):
-   - Configure **OAuth 2.0 3LO** (`google_oauth2_3lo` authorization code flow) so user identity is propagated end-to-end.
-   - When an unauthenticated caller invokes a protected skill, return A2A `TASK_STATE_AUTH_REQUIRED` to trigger the 3LO consent flow.
-   - Propagate the caller's identity to **BigQuery Row-Level Security (RLS)** and **Column-Level Security (CLS)** policies so regional MDs or finance reviewers only query rows/columns they are authorized to see.
+1. Deploy `phase3_enterprise.a2a_server` behind HTTPS on Cloud Run (`<CLOUD_RUN_URL>`) via `deploy_cloud_run.sh` (`--no-allow-unauthenticated` + `roles/run.invoker` for Discovery Engine SA), or deploy to Vertex AI Agent Engine via `deploy_agent_engine_a2a.py`.
+2. Register the agent in **Gemini Enterprise** via `register_gemini_enterprise.py` (`a2aAgentDefinition`, `protocolVersion: "0.3.0"` for current Gemini Enterprise compatibility; `a2a_server.py` also serves `v1.0` clients via `/.well-known/agent-card.json` and `/message:send`).
+3. For **production multi-LoB security** (using `gemini_enterprise_agent_card.json` as a template):
+   - Deploy Finance Analytics LoB (`bigquery.readonly`) and MD/QA/VIP CS Ops LoB (`spanner.data`) as **separate A2A services with separate service accounts and Agent Cards** (single-container `a2a_server.py` bundles 3 skills strictly for demo/CI convenience).
+   - Configure **OAuth 2.0 3LO** (`google_oauth2_3lo` authorization code flow) and return `TASK_STATE_AUTH_REQUIRED` for unauthenticated calls to protected skills.
+   - Propagate caller identity to **BigQuery Row-Level Security (RLS)** and **Column-Level Security (CLS)** policies.
 
 ---
 

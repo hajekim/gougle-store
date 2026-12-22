@@ -16,16 +16,18 @@
 - `eval/dev_queries.yaml` & `eval/holdout_queries.yaml`: Physically isolated Dev(5) and frozen Holdout(3) evaluation suites.
 - `eval/run_eval.py` & `eval/results/eval_summary.md`: 2-tier deterministic evaluation runner (Tier 1 SQL match `±1 KRW`, Tier 2 `AgentResponse` sidecar hallucination check, governance/over-refusal checks, anti-Goodharting trajectory metrics) and live 70-run scorecard.
 
-### Phase 3 — Spanner Graph Blast Radius, CQRS HITL & A2A v1.0
-- `phase3_enterprise/spanner_graph_schema.sql` & `phase3_enterprise/spanner_blast_radius.gql`: Official Spanner Graph `CREATE PROPERTY GRAPH` DDL (`ActionProposals` with `UNIQUE(idempotency_key)`) and bidirectional variable-length ISO GQL query.
+### Phase 3 — Runtime Deployment, Gemini Enterprise A2A (Post 5) & Spanner Graph / CQRS HITL (Post 6)
+- `phase3_enterprise/a2a_server.py`, `Dockerfile`, `deploy_cloud_run.sh`: Dual A2A `v0.3.0 + v1.0` (`a2a-sdk==1.4.1`) ASGI server (`create_a2a_asgi_app` factory, `GUOGLESTORE_LIVE_MODE=1`, `/healthz`, `A2A_PUBLIC_URL`) and Cloud Run `--no-allow-unauthenticated` deployment script. Note: single-container demo packaging exposes all 3 skills; production deployments isolate Finance LoB vs MD/QA/VIP CS Ops LoB into separate A2A services, service accounts, and OAuth scopes.
+- `phase3_enterprise/deploy_agent_engine_a2a.py` & `phase3_enterprise/adk_wrapper_reference.py`: Vertex AI Agent Engine `A2aAgent` deployer (no ADK required; `google-cloud-aiplatform==2.13.0` requires `a2a-sdk[http-server]>=0.3.20,<1.0.0` and `google-genai<3.0.0`) plus thin Google ADK `BaseAgent`/`AdkApp` reference wrapper for native `adkAgentDefinition`.
+- `phase3_enterprise/register_gemini_enterprise.py` & `phase3_enterprise/gemini_enterprise_agent_card.json`: Discovery Engine `v1alpha` registrar (`a2aAgentDefinition`, `protocolVersion: "0.3.0"`) and production OAuth 2.0 3LO Agent Card template.
+- `phase3_enterprise/spanner_graph_schema.sql` & `phase3_enterprise/spanner_blast_radius.gql`: Official Spanner Graph `CREATE PROPERTY GRAPH` DDL (`SharedComponents` `COMP-BATT-L9`, `ActionProposals` with `UNIQUE(idempotency_key)`) and bidirectional variable-length ISO GQL Blast Radius query.
 - `phase3_enterprise/local_graph_engine.py`: Zero-billing `networkx==3.7` `MultiDiGraph` engine replicating the exact Blast Radius traversal locally (Cloud Spanner Emulator does not support Spanner Graph).
 - `phase3_enterprise/action_subgraph.py`: CQRS Write Plane (`propose_settlement_hold`, `propose_vip_coupon` -> `PENDING_APPROVAL` only) + LangGraph `interrupt()` HITL approval gate + non-LLM deterministic executor (`APPROVED_EXECUTED` / `REJECTED`). Never import BigQuery clients here.
-- `phase3_enterprise/a2a_server.py` & `phase3_enterprise/gemini_enterprise_agent_card.json`: `a2a-sdk==1.4.1` ASGI server (`protocolVersion: "1.0"`, JSON-RPC + HTTP+JSON bindings, 3 skills) and Gemini Enterprise OAuth 2.0 3LO Agent Card template.
 
-### Tests (21 Zero-Billing Unit Tests)
-- `tests/test_phase1_invariants.py` (7 tests): VAT Art. 29(5), header-item proration, channel invariants, 3-level supplier Blast Radius, OKF validation, `AGENTS` dry-run JSONL.
+### Tests (22 Zero-Billing Unit Tests)
+- `tests/test_phase1_invariants.py` (7 tests): VAT Art. 29(5), header-item proration, channel invariants, 3-level supplier + `COMP-BATT-L9` Blast Radius, OKF v0.3 spec validation, `AGENTS` dry-run JSONL.
 - `tests/test_phase2_eval.py` (7 tests): Read-only SQL & 500MB dry-run guardrails, `okf_manifest.json` caching, `AuditCallbackHandler` exception retention, `AgentResponse` serialization, 2-tier grader, env fail-fast.
-- `tests/test_phase3_local.py` (7 tests): Local `networkx` Blast Radius vs Ground Truth, CQRS Write Plane isolation, LangGraph `interrupt()` + `Command(resume=...)` HITL lifecycle & idempotency, A2A v1.0 ASGI endpoints.
+- `tests/test_phase3_local.py` (8 tests): Local `networkx` Blast Radius vs Ground Truth, CQRS Write Plane isolation, LangGraph `interrupt()` + `Command(resume=...)` HITL lifecycle & idempotency, A2A `v0.3.0 + v1.0` ASGI endpoints & `A2A_PUBLIC_URL`.
 
 ## Environment & Commands
 - Python environment: `.venv/bin/python` (managed via `uv`).
