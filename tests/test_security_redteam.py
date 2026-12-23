@@ -65,6 +65,128 @@ def test_validate_readonly_sql_enforces_dataset_allowlist_and_blocks_exfiltratio
             allow_agents_dataset=True,
         )
 
+    # Comma-join bypass blocked
+    with pytest.raises(SQLValidationError, match="Disallowed dataset"):
+        validate_readonly_sql(
+            "SELECT * FROM guoglestore_raw.raw_orders, hr_payroll.salaries",
+            allow_agents_dataset=True,
+        )
+
+    # Per-identifier backtick bypass blocked (both disallowed dataset and AGENTS)
+    with pytest.raises(SQLValidationError, match="Disallowed dataset"):
+        validate_readonly_sql(
+            "SELECT * FROM `my-proj`.`hr_payroll`.`salaries`",
+            allow_agents_dataset=True,
+        )
+    with pytest.raises(SQLValidationError, match="AGENTS dataset"):
+        validate_readonly_sql(
+            "SELECT * FROM `my-proj`.`AGENTS`.`ROOT`",
+            allow_agents_dataset=False,
+        )
+
+    # Cross-project exfiltration blocked when allowed_project_id is set
+    with pytest.raises(SQLValidationError, match="Cross-project"):
+        validate_readonly_sql(
+            "SELECT * FROM `attacker-proj.guoglestore_raw.raw_orders`",
+            allow_agents_dataset=True,
+            allowed_project_id="my-proj",
+        )
+
+    # BigQuery # comment hiding disallowed statement/table handled
+    with pytest.raises(SQLValidationError, match="Disallowed dataset"):
+        validate_readonly_sql(
+            "SELECT * # safe comment\nFROM other_ds.secret_table",
+            allow_agents_dataset=True,
+        )
+
+
+def test_rate_limit_429_and_http_erp_action_executor_and_audit_log(monkeypatch: pytest.MonkeyPatch) -> None:
+    from langgraph.types import Command
+
+    from phase2_agent.agent import AuditCallbackHandler
+    from phase3_enterprise.action_subgraph import (
+        ActionStatus,
+        HttpErpActionExecutor,
+        build_hitl_action_graph,
+    )
+    from phase3_enterprise.ops_agent import load_ops_okf_documents
+
+    # 1. Rate limiter returns 429 on burst
+    monkeypatch.setenv("A2A_RATE_LIMIT_PER_MIN", "2")
+    app = create_a2a_asgi_app(lob_profile="finance")
+
+    async def _burst() -> list[int]:
+        transport = httpx.ASGITransport(app=app)
+        codes: list[int] = []
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            for _ in range(3):
+                r = await client.post("/v1/message:send", content=b"{}")
+                codes.append(r.status_code)
+        return codes
+
+    assert asyncio.run(_burst())[-1] == 429
+
+    # 2. HttpErpActionExecutor dispatches Idempotency-Key and X-Trace-Id to hybrid ERP endpoint
+    recorded: list[tuple[str, dict[str, str], dict[str, Any]]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        import json as _json
+
+        recorded.append((str(request.url), dict(request.headers), _json.loads(request.content)))
+        return httpx.Response(200, json={"receipt_id": "ERP-HOLD-999"})
+
+    mock_http = httpx.Client(transport=httpx.MockTransport(_handler))
+    executor = HttpErpActionExecutor(
+        base_url="https://erp.internal.guoglestore.local",
+        bearer_token="test-token",
+        client=mock_http,
+    )
+    store = ActionProposalStore(":memory:")
+    try:
+        graph = build_hitl_action_graph(store, action_executor=executor)
+        cfg = {"configurable": {"thread_id": "redteam-erp-1"}}
+        graph.invoke(
+            {
+                "action_type": "SETTLEMENT_HOLD",
+                "params": {
+                    "supplier_id": "SUP-OEM-01",
+                    "hold_amount_krw": 1_000_000,
+                    "reason": "Hybrid ERP test",
+                },
+                "evidence_query_id": "ev-erp-1",
+                "idempotency_key": "idem-erp-001",
+                "policy_ref": "policies/supply-recall-settlement-hold.md",
+                "trace_id": "trace-erp-001",
+            },
+            config=cfg,
+        )
+        res = graph.invoke(
+            Command(resume={"approved": True, "approver": "md-lead:kim"}),
+            config=cfg,
+        )
+        assert res["status"] == ActionStatus.APPROVED_EXECUTED.value
+        assert res["execution_receipt"] == "ERP-HOLD-999"
+        assert len(recorded) == 1
+        url, headers, _body = recorded[0]
+        assert url.endswith("/api/v1/actions/settlement_hold")
+        assert headers["idempotency-key"] == "idem-erp-001"
+        assert headers["x-trace-id"] == "trace-erp-001"
+    finally:
+        store.close()
+        mock_http.close()
+
+    # 3. Ops agent falls back safely when GCS is unreachable in live mode
+    monkeypatch.setenv("GUOGLESTORE_LIVE_MODE", "true")
+    monkeypatch.setenv("GUOGLESTORE_BUCKET", "unreachable-test-bucket")
+    docs = load_ops_okf_documents()
+    assert len(docs) >= 2
+
+    # 4. AuditCallbackHandler emits structured JSON payload
+    audit = AuditCallbackHandler()
+    summary = audit.emit_structured_audit_log(agent_version="v3", trace_id="trace-audit-1")
+    assert summary["event"] == "guoglestore_agent_audit"
+    assert summary["trace_id"] == "trace-audit-1"
+
 
 def test_agents_catalog_uses_parameterized_queries_against_sqli() -> None:
     client = _RecordingBQClient()

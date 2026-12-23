@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, Protocol, TypedDict
+
+import httpx
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
@@ -39,6 +42,92 @@ APPROVER_ROLES_BY_ACTION: dict[ActionType, frozenset[str]] = {
     ActionType.SETTLEMENT_HOLD: frozenset({"md-lead", "finance-controller"}),
     ActionType.VIP_COUPON: frozenset({"cs-lead"}),
 }
+
+
+class ApproverAuthVerifier(Protocol):
+    """Protocol for verifying human approver identity & RBAC authorization.
+
+    In production, implement this with verified OIDC/IAP JWT claim extraction rather than
+    trusting caller-supplied role strings.
+    """
+
+    def is_authorized(self, action_type: ActionType, approver: str) -> bool: ...
+
+
+class PrefixApproverVerifier:
+    """Reference verifier matching 'role:identity' prefixes for local/CI verification."""
+
+    def is_authorized(self, action_type: ActionType, approver: str) -> bool:
+        return _is_authorized_approver(action_type, approver)
+
+
+class ExternalActionExecutor(Protocol):
+    """Protocol for executing approved CQRS proposals against an ERP/OMS/coupon backend."""
+
+    def execute(self, proposal: ActionDraft, *, approver: str) -> str: ...
+
+
+class StubActionExecutor:
+    """Zero-billing deterministic executor for local verification and CI."""
+
+    def execute(self, proposal: ActionDraft, *, approver: str) -> str:
+        return f"EXEC-{proposal.proposal_id}"
+
+
+class HttpErpActionExecutor:
+    """Production hybrid adapter dispatching approved proposals to an on-prem/cloud ERP API.
+
+    Sends Idempotency-Key and X-Trace-Id headers over Direct VPC Egress / Private Endpoint.
+    """
+
+    def __init__(
+        self,
+        base_url: str | None = None,
+        *,
+        bearer_token: str | None = None,
+        timeout_seconds: float = 15.0,
+        client: httpx.Client | None = None,
+    ) -> None:
+        resolved = (
+            base_url if base_url is not None else os.environ.get("ONPREM_ERP_BASE_URL", "")
+        ).strip()
+        if not resolved:
+            raise ValueError("ONPREM_ERP_BASE_URL or base_url is required for HttpErpActionExecutor.")
+        self.base_url = resolved.rstrip("/")
+        self.bearer_token = (
+            bearer_token
+            if bearer_token is not None
+            else os.environ.get("ONPREM_ERP_BEARER_TOKEN", "")
+        ).strip()
+        self.timeout_seconds = timeout_seconds
+        self._client = client
+
+    def execute(self, proposal: ActionDraft, *, approver: str) -> str:
+        endpoint = f"{self.base_url}/api/v1/actions/{proposal.action_type.value.lower()}"
+        headers = {
+            "Idempotency-Key": proposal.idempotency_key,
+            "X-Trace-Id": proposal.trace_id or proposal.proposal_id,
+            "Content-Type": "application/json",
+        }
+        if self.bearer_token:
+            headers["Authorization"] = f"Bearer {self.bearer_token}"
+        body = {
+            "proposal_id": proposal.proposal_id,
+            "action_type": proposal.action_type.value,
+            "target_entity_id": proposal.target_entity_id,
+            "payload": proposal.payload,
+            "evidence_query_id": proposal.evidence_query_id,
+            "policy_ref": proposal.policy_ref,
+            "approver": approver,
+        }
+        if self._client is not None:
+            resp = self._client.post(endpoint, json=body, headers=headers, timeout=self.timeout_seconds)
+        else:
+            with httpx.Client(timeout=self.timeout_seconds) as client:
+                resp = client.post(endpoint, json=body, headers=headers)
+        resp.raise_for_status()
+        data = resp.json() if resp.content else {}
+        return str(data.get("receipt_id") or f"ERP-{proposal.proposal_id}")
 
 
 def _is_authorized_approver(action_type: ActionType, approver: str) -> bool:
@@ -375,8 +464,13 @@ def propose_vip_coupon(
 def build_hitl_action_graph(
     store: ActionProposalStore,
     checkpointer: MemorySaver | None = None,
+    *,
+    approver_verifier: ApproverAuthVerifier | None = None,
+    action_executor: ExternalActionExecutor | None = None,
 ) -> Any:
     """Compile the LangGraph HITL Action Subgraph with interrupt() and deterministic executor."""
+    verifier = approver_verifier or PrefixApproverVerifier()
+    executor = action_executor or StubActionExecutor()
 
     def draft_proposal_node(state: ActionGraphState) -> dict[str, Any]:
         action_type = ActionType(state["action_type"])
@@ -457,13 +551,13 @@ def build_hitl_action_graph(
             proposal = store.get_by_proposal_id(proposal_id)
             if proposal is None:
                 raise KeyError(f"Unknown proposal_id: {proposal_id}")
-            if not _is_authorized_approver(proposal.action_type, approver):
+            if not verifier.is_authorized(proposal.action_type, approver):
                 allowed = sorted(APPROVER_ROLES_BY_ACTION[proposal.action_type])
                 raise PermissionError(
                     f"Approver {approver!r} is not authorized to approve "
                     f"{proposal.action_type.value}; allowed roles: {allowed}."
                 )
-            receipt = f"EXEC-{proposal_id}"
+            receipt = executor.execute(proposal, approver=approver)
             updated = store.transition_status(
                 proposal_id,
                 ActionStatus.APPROVED_EXECUTED,

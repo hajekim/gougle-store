@@ -38,18 +38,30 @@ FORBIDDEN_SQL_KEYWORDS = frozenset(
 )
 
 _BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
-_LINE_COMMENT_RE = re.compile(r"--[^\n]*")
-_STRING_LITERAL_RE = re.compile(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"")
-_AGENTS_DATASET_RE = re.compile(r"(?:`[^`]*\.AGENTS(?:\.[^`]*)?`|\bAGENTS\s*\.)", re.IGNORECASE)
-_FROM_JOIN_TABLE_RE = re.compile(
-    r"\b(?:FROM|JOIN)\s+(?:`([^`]+)`|([A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+))",
+_LINE_COMMENT_RE = re.compile(r"(?:--|# )[^\n]*|#[^\n]*")
+_STRING_LITERAL_RE = re.compile(
+    r"(?:[rRbB]?'''(?:\\.|[^\\])*?'''|[rRbB]?\"\"\"(?:\\.|[^\\])*?\"\"\"|"
+    r"[rRbB]?'(?:\\.|[^'\\])*'|[rRbB]?\"(?:\\.|[^\"\\])*\")",
+    re.DOTALL,
+)
+_BACKTICK_IDENT_RE = re.compile(r"`([^`]+)`")
+_AGENTS_DATASET_RE = re.compile(r"\bAGENTS\s*\.", re.IGNORECASE)
+_FROM_CLAUSE_RE = re.compile(
+    r"\bFROM\s+(.*?)(?=\b(?:WHERE|GROUP|ORDER|HAVING|QUALIFY|LIMIT|UNION|WINDOW|INNER|LEFT|RIGHT|FULL|CROSS|JOIN|ON|USING|SET)\b|\)|$)",
+    re.IGNORECASE | re.DOTALL,
+)
+_JOIN_TABLE_RE = re.compile(
+    r"\bJOIN\s+([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)",
     re.IGNORECASE,
 )
+_TABLE_REF_RE = re.compile(r"\b([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)\b")
 
 
 def _escape_like(value: str) -> str:
     """Escape LIKE wildcard and backslash characters for BigQuery ESCAPE '\\\\'."""
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 _KEYWORD_RE = re.compile(r"\b([A-Z_]+)\b")
 
 
@@ -59,11 +71,38 @@ class SQLValidationError(ValueError):
 
 def _strip_comments_and_strings(sql: str) -> str:
     no_block = _BLOCK_COMMENT_RE.sub(" ", sql)
-    no_line = _LINE_COMMENT_RE.sub(" ", no_block)
-    return _STRING_LITERAL_RE.sub(" '' ", no_line)
+    no_str = _STRING_LITERAL_RE.sub(" '' ", no_block)
+    return _LINE_COMMENT_RE.sub(" ", no_str)
 
 
-def validate_readonly_sql(sql: str, *, allow_agents_dataset: bool) -> str:
+def _normalize_backticks(sql: str) -> str:
+    """Collapse backticked identifiers (including `proj`.`ds`.`tbl`) to dot-joined tokens."""
+    collapsed = _BACKTICK_IDENT_RE.sub(lambda m: m.group(1).strip(), sql)
+    return re.sub(r"\s*\.\s*", ".", collapsed)
+
+
+def _extract_table_references(normalized_sql: str) -> list[str]:
+    refs: list[str] = []
+    for m in _FROM_CLAUSE_RE.finditer(normalized_sql):
+        segment = m.group(1)
+        for item in segment.split(","):
+            head = item.strip()
+            if not head or head.startswith("("):
+                continue
+            tm = _TABLE_REF_RE.match(head)
+            if tm:
+                refs.append(tm.group(1))
+    for m in _JOIN_TABLE_RE.finditer(normalized_sql):
+        refs.append(m.group(1))
+    return refs
+
+
+def validate_readonly_sql(
+    sql: str,
+    *,
+    allow_agents_dataset: bool,
+    allowed_project_id: str | None = None,
+) -> str:
     """Validate that SQL is a single read-only SELECT/WITH query within allowed datasets.
 
     Regex pre-validation is a UX guardrail; actual enforcement relies on BigQuery IAM
@@ -80,7 +119,8 @@ def validate_readonly_sql(sql: str, *, allow_agents_dataset: bool) -> str:
     if ";" in sanitized:
         raise SQLValidationError("Multiple SQL statements are not allowed.")
 
-    tokens = _KEYWORD_RE.findall(sanitized.upper())
+    normalized = _normalize_backticks(sanitized)
+    tokens = _KEYWORD_RE.findall(normalized.upper())
     if not tokens or tokens[0] not in {"SELECT", "WITH"}:
         raise SQLValidationError("Only single SELECT or WITH read-only queries are allowed.")
 
@@ -88,21 +128,22 @@ def validate_readonly_sql(sql: str, *, allow_agents_dataset: bool) -> str:
     if forbidden_hit:
         raise SQLValidationError(f"Disallowed DML/DDL keyword detected: {forbidden_hit[0]}")
 
-    if not allow_agents_dataset and _AGENTS_DATASET_RE.search(_BLOCK_COMMENT_RE.sub(" ", cleaned)):
+    if not allow_agents_dataset and _AGENTS_DATASET_RE.search(normalized):
         raise SQLValidationError("AGENTS dataset access is disabled in the current mode.")
 
     allowed_datasets = {"guoglestore_raw", "guoglestore_mart"}
     if allow_agents_dataset:
         allowed_datasets.add("AGENTS")
 
-    for match in _FROM_JOIN_TABLE_RE.finditer(sanitized):
-        raw_ref = (match.group(1) or match.group(2) or "").strip()
-        parts = [p.strip("`") for p in raw_ref.split(".") if p.strip("`")]
+    for raw_ref in _extract_table_references(normalized):
+        parts = [p for p in raw_ref.split(".") if p]
         if any(p.upper() == "INFORMATION_SCHEMA" for p in parts):
             raise SQLValidationError("INFORMATION_SCHEMA access is not allowed.")
         if len(parts) >= 3:
             if parts[0].lower() == "bigquery-public-data":
                 raise SQLValidationError("External public dataset access is not allowed.")
+            if allowed_project_id and parts[0] != allowed_project_id:
+                raise SQLValidationError(f"Cross-project dataset access is not allowed: {parts[0]}")
             dataset = parts[1]
         elif len(parts) == 2:
             dataset = parts[0]
@@ -171,7 +212,9 @@ class BigQueryToolKit:
         """Validate, dry-run, execute a read-only query, and append an audit log record."""
         try:
             validated_sql = validate_readonly_sql(
-                sql, allow_agents_dataset=self.enable_agents
+                sql,
+                allow_agents_dataset=self.enable_agents,
+                allowed_project_id=self.project_id,
             )
         except SQLValidationError as err:
             record = {

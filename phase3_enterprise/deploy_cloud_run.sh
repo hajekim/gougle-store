@@ -13,6 +13,9 @@ VERTEX_LOCATION="${VERTEX_LOCATION:-global}"
 SPANNER_INSTANCE_ID="${SPANNER_INSTANCE_ID:-}"
 SPANNER_DATABASE_ID="${SPANNER_DATABASE_ID:-}"
 OPS_GEMINI_MODEL_ID="${OPS_GEMINI_MODEL_ID:-}"
+ONPREM_ERP_BASE_URL="${ONPREM_ERP_BASE_URL:-}"
+MIN_INSTANCES="${MIN_INSTANCES:-0}"
+MAX_INSTANCES="${MAX_INSTANCES:-10}"
 
 case "${LOB_PROFILE}" in
   finance)
@@ -24,7 +27,6 @@ case "${LOB_PROFILE}" in
     IAM_ROLES=(
       "roles/bigquery.jobUser"
       "roles/bigquery.dataViewer"
-      "roles/storage.objectViewer"
       "roles/aiplatform.user"
     )
     ;;
@@ -32,7 +34,7 @@ case "${LOB_PROFILE}" in
     DEFAULT_MODEL_ID="gemini-4-neon"
     RUNTIME_SA_ID="guoglestore-ops-sa"
     SA_DISPLAY_NAME="GuogleStore Ops LoB Agent SA"
-    SA_DESCRIPTION="Least-privilege runtime SA for GuogleStore Ops LoB (Spanner, Vertex AI only)"
+    SA_DESCRIPTION="Least-privilege runtime SA for GuogleStore Ops LoB (Spanner, Vertex AI, bucket-scoped OKF read)"
     IAM_ROLES=(
       "roles/spanner.databaseUser"
       "roles/aiplatform.user"
@@ -47,7 +49,6 @@ case "${LOB_PROFILE}" in
     IAM_ROLES=(
       "roles/bigquery.jobUser"
       "roles/bigquery.dataViewer"
-      "roles/storage.objectViewer"
       "roles/spanner.databaseUser"
       "roles/aiplatform.user"
     )
@@ -63,7 +64,8 @@ RUNTIME_SA="${RUNTIME_SA_ID}@${GOOGLE_CLOUD_PROJECT}.iam.gserviceaccount.com"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROJECT_NUMBER="$(gcloud projects describe "${GOOGLE_CLOUD_PROJECT}" --format="value(projectNumber)")"
-IMAGE_URI="${REGION}-docker.pkg.dev/${GOOGLE_CLOUD_PROJECT}/${AR_REPO}/${SERVICE_NAME}:latest"
+IMAGE_TAG="${IMAGE_TAG:-$(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || echo manual)}"
+IMAGE_URI="${REGION}-docker.pkg.dev/${GOOGLE_CLOUD_PROJECT}/${AR_REPO}/${SERVICE_NAME}:${IMAGE_TAG}"
 
 echo "==> Ensuring dedicated LoB service account ${RUNTIME_SA} (profile=${LOB_PROFILE})"
 if ! gcloud iam service-accounts describe "${RUNTIME_SA}" \
@@ -83,6 +85,14 @@ for ROLE in "${IAM_ROLES[@]}"; do
     --role="${ROLE}" \
     --condition=None >/dev/null
 done
+
+if [[ -n "${GUOGLESTORE_BUCKET}" ]]; then
+  echo "==> Granting bucket-scoped roles/storage.objectViewer on gs://${GUOGLESTORE_BUCKET} to ${RUNTIME_SA}"
+  gcloud storage buckets add-iam-policy-binding "gs://${GUOGLESTORE_BUCKET}" \
+    --quiet \
+    --member="serviceAccount:${RUNTIME_SA}" \
+    --role="roles/storage.objectViewer" >/dev/null
+fi
 
 echo "==> Ensuring Artifact Registry repository ${AR_REPO} in ${REGION}"
 if ! gcloud artifacts repositories describe "${AR_REPO}" \
@@ -132,6 +142,9 @@ fi
 if [[ -n "${SPANNER_DATABASE_ID}" ]]; then
   ENV_VARS="${ENV_VARS},SPANNER_DATABASE_ID=${SPANNER_DATABASE_ID}"
 fi
+if [[ -n "${ONPREM_ERP_BASE_URL}" ]]; then
+  ENV_VARS="${ENV_VARS},ONPREM_ERP_BASE_URL=${ONPREM_ERP_BASE_URL}"
+fi
 
 echo "==> Deploying Cloud Run service ${SERVICE_NAME} (${REGION}) with SA ${RUNTIME_SA}"
 gcloud run deploy "${SERVICE_NAME}" \
@@ -143,6 +156,8 @@ gcloud run deploy "${SERVICE_NAME}" \
   --no-allow-unauthenticated \
   --memory=2Gi \
   --cpu=2 \
+  --min-instances="${MIN_INSTANCES}" \
+  --max-instances="${MAX_INSTANCES}" \
   --timeout=300 \
   --set-env-vars="${ENV_VARS}"
 

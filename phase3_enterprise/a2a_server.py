@@ -8,9 +8,12 @@ import contextvars
 import hashlib
 import inspect
 import json
+import logging
 import os
 import re
+import time
 import uuid
+from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -437,6 +440,37 @@ class GuogleStoreA2AExecutor(AgentExecutor):
 
 
 MAX_REQUEST_BODY_BYTES = 1_048_576
+DEFAULT_RATE_LIMIT_PER_MIN = int(os.environ.get("A2A_RATE_LIMIT_PER_MIN", "60"))
+_A2A_LOGGER = logging.getLogger("guoglestore.a2a")
+
+
+class _SlidingWindowRateLimiter:
+    """In-process per-caller sliding-window rate limiter (use Cloud Armor/Redis in multi-replica prod)."""
+
+    def __init__(self, max_requests: int = DEFAULT_RATE_LIMIT_PER_MIN, window_seconds: float = 60.0) -> None:
+        self.max_requests = max(1, max_requests)
+        self.window_seconds = window_seconds
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
+
+    def allow(self, caller_key: str) -> bool:
+        now = time.monotonic()
+        cutoff = now - self.window_seconds
+        bucket = self._hits[caller_key]
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+        if len(bucket) >= self.max_requests:
+            return False
+        bucket.append(now)
+        return True
+
+
+def _caller_key_from_scope(scope: dict[str, Any]) -> str:
+    headers = {k.lower(): v.decode("latin1") for k, v in scope.get("headers", [])}
+    fwd = headers.get(b"x-forwarded-for", "").split(",")[0].strip()
+    if fwd:
+        return fwd
+    client = scope.get("client")
+    return str(client[0]) if client else "unknown"
 
 
 class PayloadTooLargeError(ValueError):
@@ -706,6 +740,10 @@ def create_a2a_asgi_app(
         result_dict = MessageToDict(result)
         return _format_v10_to_v03(result_dict) if is_v03 else result_dict
 
+    rate_limiter = _SlidingWindowRateLimiter(
+        max_requests=int(os.environ.get("A2A_RATE_LIMIT_PER_MIN", str(DEFAULT_RATE_LIMIT_PER_MIN)))
+    )
+
     async def app(scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] != "http":
             return
@@ -738,6 +776,9 @@ def create_a2a_asgi_app(
             return
 
         if method == "POST" and path in ("/message:send", "/v1/message:send"):
+            if not rate_limiter.allow(_caller_key_from_scope(scope)):
+                await _send_json_response(send, 429, {"error": "Rate limit exceeded."})
+                return
             try:
                 raw_body = await _read_asgi_body(receive)
             except PayloadTooLargeError as exc:
@@ -750,10 +791,42 @@ def create_a2a_asgi_app(
             except (json.JSONDecodeError, ParseError, ValueError) as exc:
                 await _send_json_response(send, 400, {"error": str(exc)})
                 return
+            except Exception as exc:
+                if type(exc).__name__ == "InvalidParamsError":
+                    await _send_json_response(send, 400, {"error": str(exc)})
+                    return
+                _A2A_LOGGER.exception(
+                    json.dumps(
+                        {
+                            "event": "a2a_internal_error",
+                            "trace_id": trace_id,
+                            "error_type": type(exc).__name__,
+                            "detail": str(exc),
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+                await _send_json_response(
+                    send,
+                    500,
+                    {"error": "Internal server error", "trace_id": trace_id},
+                )
+                return
             await _send_json_response(send, 200, {"message": result_dict})
             return
 
         if method == "POST" and path in ("/", "/rpc"):
+            if not rate_limiter.allow(_caller_key_from_scope(scope)):
+                await _send_json_response(
+                    send,
+                    429,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": None,
+                        "error": {"code": -32029, "message": "Rate limit exceeded."},
+                    },
+                )
+                return
             try:
                 raw_body = await _read_asgi_body(receive)
             except PayloadTooLargeError as exc:
@@ -805,13 +878,28 @@ def create_a2a_asgi_app(
                 )
                 return
             except Exception as exc:
+                _A2A_LOGGER.exception(
+                    json.dumps(
+                        {
+                            "event": "a2a_internal_error",
+                            "trace_id": trace_id,
+                            "error_type": type(exc).__name__,
+                            "detail": str(exc),
+                        },
+                        ensure_ascii=False,
+                    )
+                )
                 await _send_json_response(
                     send,
                     200,
                     {
                         "jsonrpc": "2.0",
                         "id": req_id,
-                        "error": {"code": -32603, "message": f"Internal error: {exc}"},
+                        "error": {
+                            "code": -32603,
+                            "message": "Internal server error",
+                            "data": {"trace_id": trace_id},
+                        },
                     },
                 )
                 return

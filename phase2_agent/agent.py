@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 import time
 from typing import Annotated, Any, Literal, TypedDict
@@ -163,6 +165,28 @@ class AuditCallbackHandler(BaseCallbackHandler):
                 "error": f"{type(error).__name__}: {error}",
             }
         )
+
+    def emit_structured_audit_log(
+        self,
+        *,
+        agent_version: str = "v3",
+        trace_id: str = "",
+    ) -> dict[str, Any]:
+        """Emit a Cloud Logging / OpenTelemetry-compatible JSON audit summary."""
+        payload = {
+            "severity": "INFO",
+            "event": "guoglestore_agent_audit",
+            "agent_version": agent_version,
+            "trace_id": trace_id,
+            "llm_calls": self.llm_calls,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "total_tokens": self.input_tokens + self.output_tokens,
+            "tool_call_count": len(self.tool_calls),
+            "tool_errors": sum(1 for t in self.tool_calls if t.get("error")),
+        }
+        logging.getLogger("guoglestore.audit").info(json.dumps(payload, ensure_ascii=False))
+        return payload
 
 
 def _build_system_prompt(
@@ -429,6 +453,7 @@ def run_agent(
         error_msg = f"{type(err).__name__}: {err}"
 
     latency_ms = round((time.perf_counter() - start_ts) * 1000.0, 2)
+    audit.emit_structured_audit_log(agent_version=version)
     total_bytes = sum(int(r.get("bytes_billed", 0) or 0) for r in bq_toolkit.executed_sqls)
     preloaded = any(
         r.get("tool_name") == "preload_agents_root" and r.get("success")
