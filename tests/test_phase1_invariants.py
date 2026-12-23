@@ -416,6 +416,24 @@ def test_agents_schema_dry_run_jsonl_and_write_dataset(tmp_path: Path) -> None:
     assert len(list((gen_dir / "docs").glob("*.md"))) == 5
     assert (gen_dir / "expected_ground_truth.json").is_file()
 
+    # Guard against CLI startup regressions (e.g. missing REPO_ROOT in deploy_gcp.py)
+    import subprocess
+    import sys
+
+    help_proc = subprocess.run(
+        [sys.executable, "phase1_data/deploy_gcp.py", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert help_proc.returncode == 0, help_proc.stderr
+    assert "--run-dbt" in help_proc.stdout
+
+    # .env.example must leave OKF_ALLOW_LOCAL_FALLBACK empty so sourcing .env does not break live fail-closed
+    env_example_lines = Path(".env.example").read_text(encoding="utf-8").splitlines()
+    assert "OKF_ALLOW_LOCAL_FALLBACK=" in env_example_lines
+    assert "OKF_ALLOW_LOCAL_FALLBACK=1" not in env_example_lines
+
 
 def test_okf_validator_normalizes_timezone_offsets_to_utc(tmp_path: Path) -> None:
     tz_dir = tmp_path / "tz_okf"

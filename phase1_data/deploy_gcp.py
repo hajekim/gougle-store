@@ -12,6 +12,10 @@ from typing import Any
 
 from google.cloud import bigquery, storage
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 from phase1_data.generate_data import SEED, generate_dataset, write_dataset
 from phase1_data.sync_agents_schema import sync_agents_to_bigquery
 from phase1_data.validate_okf import validate_okf_bundle
@@ -460,8 +464,8 @@ def deploy_phase1(
             f"{project_id}.guoglestore_mart.mart_retail_net_revenue_monthly",
             MART_SCHEMA,
         )
-        manifest_path = REPO_ROOT / "dbt_project" / "target" / "manifest.json"
-        if not manifest_path.is_file():
+        dbt_manifest_path = REPO_ROOT / "dbt_project" / "target" / "manifest.json"
+        if not dbt_manifest_path.is_file():
             dbt_bin = Path(sys.executable).with_name("dbt")
             if dbt_bin.is_file():
                 subprocess.run(

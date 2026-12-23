@@ -57,7 +57,7 @@ Follow this exact order to avoid IAM/DDL bootstrap failures:
    `phase3_enterprise/spanner_graph_schema.sql` -> `phase3_enterprise/spanner_fgac.sql` -> `phase3_enterprise/deploy_spanner_graph.py`.
 3. Populate Secret Manager versions (`onprem_erp_token`, `hitl_jwt_public_key` or `hitl_jwt_public_keys`) before enabling `ops-executor`.
 4. Deploy separated services via `phase3_enterprise/deploy_cloud_run.sh` (`LOB_PROFILE=ops` and `LOB_PROFILE=ops-executor`) or 2-phase `infra/terraform/` (see `infra/terraform/README.md`).
-5. Optional: register Finance and Ops services in Gemini Enterprise via `phase3_enterprise/register_gemini_enterprise.py --lob-profile finance|ops`.
+5. Optional: register Finance and Ops services in Gemini Enterprise via `phase3_enterprise/register_gemini_enterprise.py --lob-profile finance|ops --cloud-run-url <CLOUD_RUN_URL> --app-id <APP_ID>`.
 6. Cost hygiene: delete idle Spanner Enterprise instances when finished (`gcloud spanner instances delete guoglestore-graph --project=<PROJECT_ID> --quiet`).
 
 ---
@@ -67,7 +67,7 @@ Follow this exact order to avoid IAM/DDL bootstrap failures:
 ### A. Adapt Finance LoB to Your Own Company Schema & Metrics (Fork & Adapt)
 1. Replace synthetic fixtures (`phase1_data/generate_data.py`) or point `dbt_project/models/sources.yml` to your BigQuery raw datasets.
 2. Update mart SQL and schema tests in `dbt_project/models/marts/` and domain skill prose in `dbt_project/agents/guoglestore_retail_analyst.md`.
-3. Update dataset allowlists across `phase2_agent/tools_bq.py` (`allowed_datasets` in `validate_readonly_sql` and `datasets` in `BigQueryToolKit.list_tables`), `phase3_enterprise/deploy_cloud_run.sh` (`BQ_ALLOWED_DATASETS`), and `infra/terraform/main.tf` (dataset IAM bindings), plus system prompt/card metadata in `phase2_agent/agent.py` & `phase3_enterprise/finance_agent_card.json`.
+3. Update dataset allowlists across `phase2_agent/tools_bq.py` (`allowed_datasets` in `validate_readonly_sql` and `datasets` in `BigQueryToolKit._allowed_datasets`), `phase3_enterprise/deploy_cloud_run.sh` (`BQ_ALLOWED_DATASETS`), and `infra/terraform/main.tf` (dataset IAM bindings), plus system prompt/card metadata in `phase2_agent/agent.py` & `phase3_enterprise/finance_agent_card.json`.
 4. Replace policy/metric docs under `okf_bundle/` (keep valid OKF v0.3 frontmatter with non-empty `lob_scope`), run `phase1_data/validate_okf.py`, and update `eval/dev_queries.yaml` + `eval/holdout_queries.yaml`.
 5. Run the Level 1 verification commands and ensure `dbt build` + `pytest` pass.
 
