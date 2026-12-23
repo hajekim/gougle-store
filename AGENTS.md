@@ -1,58 +1,124 @@
-# AGENTS.md — Repository Guide for Coding Agents
+# AGENTS.md — Coding Agent Operating Manual (`gougle-store`)
 
-## Repository Layout
+This repository is self-contained: a coding agent can verify locally, customize for a new domain, or deploy to Google Cloud without reading external blog posts.
 
-### Phase 1 — Structured Data (`BigQuery AGENTS`) & Unstructured Knowledge (`OKF v0.3`)
-- `phase1_data/generate_data.py`: Deterministic (`SEED = 20260815`) generator for GuogleStore Korean Retail CSVs (Jan–Sep 2026, `Asia/Seoul`), 5 raw Markdown policy/incident docs, and `expected_ground_truth.json`.
-- `dbt_project/`: Real `dbt-core==1.12.8` project (`dbt_project.yml`, `profiles.yml` dual targets `duckdb`/`bigquery`, `macros/sql_dialect.sql` with `kst_month_start`/`month_start`/`round_vat_supply`, `models/sources.yml` with 7 sources / 57 cols incl. `raw_order_items.confirmed_at` / 6 `relationships` FK tests, `models/marts/mart_retail_net_revenue_monthly.sql` 3-CTE `UNION ALL` + `schema.yml`, `agents/guoglestore_retail_analyst.md`). Local zero-billing via `.[dbt-local]` (`dbt-duckdb==1.12.0`); live BigQuery via isolated `uvx --from dbt-core==1.12.8 --with dbt-bigquery==1.12.5 dbt build --target bigquery` (`dbt-bigquery` requires `google-genai<3.0.0`).
-- `phase1_data/sync_agents_schema.py`: Pure-stdlib/PyYAML parser reading `dbt_project/target/manifest.json` + `dbt_project/agents/guoglestore_retail_analyst.md` to populate BigQuery `AGENTS` dataset (`ROOT`, `SKILL_USE`, `DBT_MODEL`, `DBT_COLUMN`, `DBT_DEPENDENCY`) or write local JSONL via `--dry-run-dir`. Pass Python `dict` directly for native BigQuery `JSON` `meta` fields (never `json.dumps`).
-- `phase1_data/validate_okf.py`: Validates an OKF v0.3 directory (`okf_version: "0.3"`, lifecycle fields, 3-tier trust via `verified.at >= generated.at`, footnote cross-checks, newest-first `log.md`) and writes `okf_manifest.json` via `--manifest-out`. Default mode is production-safe; pass `--require-all-tiers` for demo/eval checks.
-- `phase1_data/deploy_gcp.py`: End-to-end Google Cloud deployer and live smoke test runner (BigQuery + Cloud Storage). Reads `GOOGLE_CLOUD_PROJECT` and `GUOGLESTORE_BUCKET` from env vars or CLI flags.
-- `okf_bundle/`: 15-file OKF v0.3 curated knowledge bundle (**10 concept docs + 5 navigation files** = 15 files; `index.md`, `log.md`, `metrics/`, `tables/`, `policies/`), carrying `lob_scope` metadata including 2 Ops policies (`policies/supply-recall-settlement-hold.md` and `policies/vip-compensation-coupon.md`).
+---
 
-### Phase 2 — LangChain + LangGraph Agent (`v0`–`v3`) & Deterministic Eval Harness
-- `phase2_agent/tools_bq.py`: Read-only BigQuery toolkit with single-pass BigQuery lexical scanner (`validate_readonly_sql` handling raw-string escapes `r'\''`, depth-1 expression masking before backtick normalization blocking `SUBSTRING((SELECT ...))` and backticked parens, backtick-preserving `_extract_from_block_tables`, TVF `TABLE <ref>`, recursive nested-paren/`JOIN (...)` comma-join unwrapping, domain-scoped `domain:project.ds.tbl`, cross-project/disallowed-dataset qualified routine blocking via `_QUALIFIED_ROUTINE_RE` while allowing BigQuery built-ins like `SAFE.DIVIDE`, global `INFORMATION_SCHEMA` blocking, 17 DML/DDL keywords, `;`, `EXTERNAL_QUERY`/`ML.*`/`AI.*`/`OBJ.*`, dataset allowlist, while allowing `EXTRACT(... FROM ...)`/`TRIM(... FROM ...)`/`SUBSTRING(... FROM ...)`), 500MB `dry_run` + `maximum_bytes_billed`, 30s server+client timeout (`job_timeout_ms` + `job.cancel()`), 100-row (`max_results=101`) & 4,096-char cell cap (incl. nested `list`/`dict` ARRAY/STRUCT), configurable `use_query_cache` logging `bytes_processed`/`cache_hit`, `executed_sqls` audit trail, plus `AGENTS` tools (`ArrayQueryParameter` multi-keyword `search_agents_catalog`).
-- `phase2_agent/tools_gcs.py`: Cloud Storage / OKF v0.3 toolkit with single-flight process-level 120s TTL `okf_manifest.json` caching (`_MODULE_MANIFEST_CACHE` + `_MODULE_MANIFEST_FETCH_LOCK`, eliminating N+1 GCS reads across instances), `allowed_lob_scopes` filtering (fail-closed on empty/missing `lob_scope`), CRLF frontmatter support, and deterministic UTC-normalized `trust_tier` / `is_stale`.
-- `phase2_agent/agent.py`: LangChain `1.7.1` + LangGraph `1.3.5` agent builder (`v0`–`v3`) using Vertex AI `gemini-3.8-flash` (`vertexai=True, location="global"`), `PreloadGraphState` prepending `AGENTS.ROOT` `SystemMessage` before `HumanMessage` (and omitting redundant `get_agents_skill` in `v2`/`v3`), `allowed_lob_scopes={"finance"}`, typed `AgentResponse` (`StructuredRow`/`StructuredCell` to prevent Gemini OpenAPI dict stripping), and `AuditCallbackHandler`.
-- `eval/dev_queries.yaml`, `eval/holdout_queries.yaml`, & `eval/natural_queries.yaml`: Physically isolated Dev(5), frozen Holdout(3), and unhinted Natural-Language(5, `N1`–`N5`) evaluation suites.
-- `eval/run_eval.py`, `eval/results/eval_summary.md`, & `eval/results/exp2b_natural_ablation.json`: 2-tier deterministic evaluation runner (`use_query_cache=False`, `cache_hits=0`, Tier 1 SQL match `±1 KRW` + `tier1_any_sql_match`, Tier 2 `AgentResponse` sidecar check, decoupled `over_refusal_check`, `bytes_processed_mb`/`sql_query_count`) with live 80-record (72 agent runs, 870 LLM API calls, `USD 7.72`) results (`v3` Dev **100% 5/5** / `1.2` SQL / `-83%` proc, Holdout `pass@1` **77.8%** / `pass^3` **33.3%** vs `v0` `0.0%`, Exp 2 `combined` **100% 8/8** / `-74%` proc, Exp 2B Natural **100% 5/5** with `-75%` real bytes processed).
-- `eval/run_rag_vs_okf.py`, `eval/results/exp4_rag_vs_okf.json`, & `eval/results/rag_vs_okf_summary.md`: Exp 4 6-arm controlled ablation (`--mode local|live`; `n=4, k=1`, 34 chunks, live 24 LLM calls, `USD 0.175`, symmetrical `source=path` headers): Naive Vector RAG **33.3%** contam / **25.0%** pass (`USD 0.024`) vs Metadata-Filtered Chunk RAG (`stable` + `{human-reviewed, machine-confirmed}`) **0.0%** / **0.0%** (`USD 0.027`) vs Filtered Chunk + Notices **0.0%** / **25.0%** (`USD 0.026`) vs Chunk-Budget Doc-Dedup (vs Arm 3) **0.0%** / **25.0%** (`USD 0.027`) vs Iso-Token Filtered Chunk Top-10 + Notices **0.0%** / **100.0%** (`10.8k` in, `USD 0.033`) vs OKF v0.3 Whole-Doc **0.0%** / **100.0%** (`13.7k` in, `USD 0.038`).
+## 1. Choose Your Adoption Level First
 
-### Phase 3 — Runtime Deployment, Gemini Enterprise A2A (Post 5) & Spanner Graph / CQRS HITL (Post 6)
-- `phase3_enterprise/a2a_server.py`, `Dockerfile`, `deploy_cloud_run.sh`: Dual A2A `v0.3.0 + v1.0` (`a2a-sdk==1.4.1`) ASGI server (`create_a2a_asgi_app` factory, `GUOGLESTORE_LIVE_MODE=1` fail-closed on missing `SPANNER_INSTANCE_ID`/`ONPREM_ERP_BASE_URL`, `LOB_PROFILE=finance|ops|ops-executor|all`, `/healthz`, `A2A_PUBLIC_URL`, dedicated non-LLM `ops-executor` profile serving authenticated `POST /actions/{proposal_id}/decision` and `POST /actions/{proposal_id}/reconcile` supporting `action="complete"|"cancel"|"retry"` while rejecting stray `execution_receipt` on `retry` (`400`) under per-proposal locking + 60s `execution_lease_until` + `attempt_token` CAS + active-lease `409` guard on manual `complete_execution` + lease retention on ambiguous `ReadTimeout`/5xx vs pre-dispatch `ConnectError` release + original `approver` preservation; BOTH `finance` and `ops` profiles return `403`, RS256/HS256 JWT RBAC, pure-`cryptography` ES256 Cloud IAP JWKS verification + non-colliding `X-End-User-Authorization` / `X-Approver-Authorization` headers (safely falling through to verified IAP when `Authorization: Bearer` carries a Cloud Run IAM OIDC token) + symmetric maker-checker SoD, 403-before-409 at HTTP and store layers, `O(1)` `OrderedDict` LRU rate limiter, atomic `APPROVED_EXECUTING`, and live `finance` skipping local CSV fixtures for `INCLUDE_LOCAL_FIXTURES=0`), read-only `/app` + writable `/var/lib/guoglestore` container with pinned deps (`langgraph-checkpoint-postgres` + `psycopg[binary,pool]` preinstalled), and Cloud Run `--no-allow-unauthenticated` deployment script defaulting `INCLUDE_LOCAL_FIXTURES=0`, requiring `GUOGLESTORE_BUCKET` for `ops`, and enforcing dataset-scoped BQ IAM (`guoglestore-finance-sa`), bucket-scoped GCS IAM, optional `CLOUDSQL_INSTANCE_CONNECTION_NAME` Cloud SQL socket binding (password-auth; see `infra/terraform/main.tf` for IAM Auth Proxy v2 sidecar), and DB-scoped Spanner FGAC IAM (`guoglestore-ops-sa` `guoglestore_ops_proposer` vs `guoglestore-ops-exec-sa` `guoglestore_ops_executor`, `SPANNER_FGAC_ENABLED=1`).
-- `phase3_enterprise/ops_agent.py`: Shared MD/QA & VIP CS Ops LoB agent (`OpsAgentResponse`, `run_ops_agent`, default model `gemini-4-neon`, zero hardcoded policy caps/roles/paths/defaults in prompt, Pydantic schema, tool docstrings, or `ops_agent_card.json`) integrating live `SpannerGraphEngine` / local `LocalSupplyGraphEngine`, 120s TTL-cached `lob_scope`-filtered OKF v0.3 policies (`evaluate_okf_frontmatter()`, `OKF_ALLOW_LOCAL_FALLBACK=0` fail-closed even on empty `GUOGLESTORE_BUCKET`, `read_ops_okf_policy` rejecting `deprecated`/`draft`/`unverified`/`is_stale`), `proposed_by` caller propagation, in-turn Blast Radius + policy prerequisite guards + symmetric `supplier_id` (`UNVERIFIED_SUPPLIER_COHORT`) and `customer_ids` subset guards, deterministic SHA-256 `idempotency_key`, and CQRS HITL proposal tools; used by `a2a_server.py` (`LOB_PROFILE=ops|all`), `deploy_agent_engine_a2a.py --lob-profile ops`, and `eval/run_lob_eval.py`.
-- `phase3_enterprise/deploy_agent_engine_a2a.py` & `phase3_enterprise/adk_wrapper_reference.py`: Dual-LoB Vertex AI Agent Engine `A2aAgent` deployer (`--lob-profile finance|ops`, no ADK required; `google-cloud-aiplatform==2.13.0` requires `a2a-sdk[http-server]>=0.3.20,<1.0.0` and `google-genai<3.0.0`; singleton Spanner clients + `GUOGLESTORE_LIVE_MODE=1` + `SPANNER_DATABASE_ROLE=guoglestore_ops_proposer`) plus thin Google ADK `BaseAgent`/`AdkApp` reference wrapper for native `adkAgentDefinition`.
-- `phase3_enterprise/register_gemini_enterprise.py`, `phase3_enterprise/gemini_enterprise_agent_card.json`, `phase3_enterprise/finance_agent_card.json`, & `phase3_enterprise/ops_agent_card.json`: Discovery Engine `v1alpha` registrar (`a2aAgentDefinition`, `protocolVersion: "0.3.0"`, `--lob-profile finance|ops|all`, `--sharing-scope` defaulting `SPECIFIC_USERS` for `ops`, `--auth-resource`), demo OAuth 2.0 3LO template, and production separate LoB Agent Cards (Finance `bigquery.readonly` vs Ops `spanner.data`, each with explicit Non-goals).
-- `phase3_enterprise/spanner_graph_schema.sql`, `phase3_enterprise/spanner_fgac.sql`, `phase3_enterprise/spanner_blast_radius.gql`, `phase3_enterprise/deploy_spanner_graph.py`, & `phase3_enterprise/spanner_live.py`: Live **Cloud Spanner Enterprise** (`guoglestore-graph / guoglestore`) 10-table `CREATE PROPERTY GRAPH` DDL (M:N `ProductComponents` without `'COMP-NONE'`, `ActionProposals` with `DEFAULT ('PENDING_APPROVAL')`, `ck_action_approver_required`, `ck_action_receipt_required`, `APPROVED_EXECUTING`, `execution_lease_until`, `attempt_token`, `UNIQUE(idempotency_key)`), Fine-Grained Access Control DDL (column-level `INSERT` for `guoglestore_ops_proposer` excluding `status`/`approver`/`execution_receipt`/`decided_at`/`executed_at`/`execution_lease_until`/`attempt_token` vs `guoglestore_ops_executor`), parameterized ISO GQL Blast Radius query (`@start_utc`, `@end_utc`, filtering both `ret.requested_at` and `open_order.ordered_at`), topological BFS CSV loader, and live Spanner adapters (`SpannerGraphEngine`, `SpannerActionProposalStore` with `AlreadyExists` dedupe, 60s execution lease, active-lease `409` guard on manual `complete_execution`, `reclaim_for_retry`, `release_execution_lease`, `attempt_token` CAS, `cancel_execution` + original `approver` preservation).
-- `phase3_enterprise/local_graph_engine.py`: Zero-billing `networkx==3.7` `MultiDiGraph` engine replicating the exact per-tuple GQL-isomorphic Blast Radius traversal locally (enforcing `holding.parent_supplier_id == ""` and strict open-paid-VIP pruning; Cloud Spanner Emulator does not support Spanner Graph).
-- `phase3_enterprise/action_subgraph.py`: CQRS Write Plane (`propose_settlement_hold`, `propose_vip_coupon` -> `PENDING_APPROVAL` only) + persistent LangGraph checkpointer (`create_hitl_checkpointer` supporting `SqliteSaver`/`PostgresSaver` backed by `psycopg_pool.ConnectionPool` with live-mode fail-fast for `build_hitl_action_graph`, while `a2a_server.py` persists `ActionProposals` directly to Spanner OLTP) + `interrupt()` HITL approval gate with asymmetric RS256 `PublicKeyJwtApproverVerifier` (`RSAPublicKey` check + multi-`kid` JSON keyset `HITL_APPROVER_JWT_PUBLIC_KEYS_JSON` + `https://` RS256 JWKS URI `HITL_APPROVER_JWT_JWKS_URI` + `require_email` + `HITL_APPROVER_JWT_ISSUER`/`AUDIENCE`) + HS256 `SignedJwtApproverVerifier`, store-enforced symmetric maker-checker SoD (`_enforce_maker_checker` + `extra_checker_identities`), pooled `https://`-enforced `HttpErpActionExecutor` (requiring `ONPREM_ERP_BEARER_TOKEN` in live mode unless `ALLOW_UNAUTHENTICATED_ERP_CALLS=1`), `is_definite_pre_dispatch_error` lease-release boundary, and atomic Claim-before-Execute (`APPROVED_EXECUTING` + 60s execution lease + `attempt_token` CAS -> executor -> `APPROVED_EXECUTED` / `REJECTED` via `complete_execution` or `cancel_execution`), backed by live Spanner OLTP `ActionProposals` (`SpannerActionProposalStore`) with a thread-safe local SQLite fallback (`ActionProposalStore`, matching `CHECK` constraints), enforcing policy caps (`50,000,000 KRW` hold / `50,000 KRW` per-VIP / `5,000,000 KRW` total coupon budget) and `policy_ref` / `trace_id` audit fields. Never import BigQuery clients here.
-- `eval/routing_queries.yaml` (12), `eval/lob_ops_queries.yaml` (6), `eval/run_lob_eval.py` (`--mode local|live`, leakage-free router prompt), `eval/results/exp3_lob_routing_ops.json`, & `eval/results/lob_eval_summary.md`: Exp 3 Cross-LoB Router & Ops LoB evaluation suite (live 3-tier Gemini results at Vertex AI Global per-model list rates: `gemini-4-hydrogen` Exp 3A **12/12** incl. **3/3** OOS refusal `5.17s` `USD 0.060`, `gemini-4-neon` Exp 3B **6/6** `29.45s` `USD 0.393` / **0.0% Unauthorized Write**, combined 18Q `USD 0.453`).
+Do NOT provision Level 3 resources (Cloud Spanner Enterprise, Dedicated HITL Executor, Cloud SQL, Terraform) unless the user explicitly asks for them.
 
-### Tests (62 Zero-Billing Unit Tests)
-- `tests/test_security_redteam.py` (11 tests): Lexical SQL scanner (comment-quote injection, raw-string `r'\''` escape, escaped backticks, adjacent-backtick `TABLE` / `EXTERNAL_QUERY` normalization, depth-1 `SUBSTRING((SELECT ...))` nested subquery, backticked keywords in `FROM`/`JOIN`, `JOIN (...)` comma-join, `GRAPH_TABLE(...)`, `OBJ.*`, cross-project/disallowed-dataset qualified UDF blocking, per-identifier backticks, `#` comments, `EXTERNAL_QUERY`/`ML.*`/`AI.*`, cross-project, global `INFORMATION_SCHEMA`, `EXTRACT(... FROM ...)`), `ScalarQueryParameter`/`ArrayQueryParameter` SQLi defense, CRLF frontmatter & empty `lob_scope` fail-closed, `sha256` deterministic idempotency & 413 body-size cap, `429` rate limiting (rightmost XFF + `OrderedDict` LRU 10K key cap), `https://`-enforced `HttpErpActionExecutor` hybrid ERP dispatch, Ops GCS TTL cache & `supplier_id` (0-SKU holding blocked, sibling setoff flag)/`customer_ids`/`human-reviewed` policy-lifecycle guards, structured audit log emission, Ops policy-cap prompt-injection defense & `v3` prompt formula decoupling, RS256/HS256 JWT verifiers (`require_roles=False` OIDC requester support) + pure-`cryptography` ES256 Cloud IAP JWKS + non-colliding `X-End-User-Authorization` / `X-Approver-Authorization` + symmetric cross-provider `sub`/`email` Maker-Checker SoD + 403-before-409 + `LOB_PROFILE=ops` `403` + `LOB_PROFILE=ops-executor` + `POST /actions/{id}/decision` & `/reconcile` (`complete`/`cancel`/`retry` + lease retention on `ReadTimeout`/5xx + active-lease `409` guard + live-mode fail-closed + zero schema/card policy leakage), and `SqliteSaver` restart durability & live-mode fail-fast.
-- `tests/test_dbt_parity.py` (1 test): Runs `dbt build --target duckdb` (1 model + 85 data tests), verifies `±0 KRW` / 159-row exact parity against `generate_data.py`, and verifies `manifest.json` -> `AGENTS` invariants (8 models, 65 cols, 11 edges, zero `external_location` leak).
-- `tests/test_phase1_invariants.py` (8 tests): VAT Art. 29(3)/29(5)/29(7)/30, header-item proration, channel & offline POS invariants (10:00-21:59 KST, instant confirm with `updated_at == ordered_at`, online `updated_at <= 2026-09-30 22:00 KST`, zero timestamp inversions, zero Jan-Jul stale `pending` returns, zero recall-window online `SKU-LIV-001/002` shipment leakage), 3-level supplier + `COMP-BATT-L9` August online VIP Blast Radius (`12` orders / `12` VIPs), OKF v0.3 spec validation (10 concept docs + 5 nav = 15 files, non-empty `lob_scope`, UTC timestamp ordering, `None` timestamp handling), `AGENTS` dry-run JSONL.
-- `tests/test_phase2_eval.py` (11 tests): Read-only SQL (DML/DDL/multi-statement/`AGENTS` isolation) & 500MB dry-run guardrails, `PreloadGraphState` SystemMessage ordering & `v2`/`v3` `get_agents_skill` exclusion, `okf_manifest.json` caching & `allowed_lob_scopes` fail-closed filtering, `AuditCallbackHandler` exception retention, `AgentResponse` serialization, 2-tier grader (`confirmed_distinct_customers` alias, decoupled `over_refusal_check`), env fail-fast.
-- `tests/test_phase3_local.py` (17 tests): Local `networkx` Blast Radius vs Ground Truth (per-tuple path isomorphism with `spanner_blast_radius.gql`, same-subsidiary sibling OEM shared component, root `parent_supplier_id == ""` & open-paid-VIP pruning, control-cohort filtering), CQRS Write Plane isolation, LangGraph `interrupt()` + `Command(resume=...)` HITL lifecycle, idempotency, multithreaded SQLite lock concurrency, policy caps (`50,000,000 KRW` / `50,000 KRW`), Approver RBAC (`APPROVER_ROLES_BY_ACTION`), `policy_ref` / `trace_id`, separate LoB Agent Cards (`finance_agent_card.json`, `ops_agent_card.json`) & Non-goals, `LOB_PROFILE=finance|ops|ops-executor|all` A2A isolation & dual-LoB Gemini Enterprise payload registration, A2A `v0.3.0 + v1.0` ASGI endpoints & `A2A_PUBLIC_URL`, `deploy_spanner_graph.py` topological row builder, and `spanner_live.py` column-level `INSERT` FGAC + `cancel_execution` + Ops model resolution.
-- `tests/test_lob_eval.py` (9 tests): Exp 3A routing (12) & Exp 3B Ops (6) YAML schemas, `lob_scope` OKF filtering, Ops toolkit cap & pending-only write guards, local eval invariants (0 unauthorized writes), exact-set precision/recall & confusion matrix, and live result artifact validation.
-- `tests/test_rag_vs_okf.py` (5 tests): OKF 10-doc corpus loading without frontmatter, bounded paragraph chunking, OKF lifecycle/LoB filtering (`deprecated`/`draft`/wrong-LoB exclusion + `machine-confirmed` eligibility + lifecycle notices), local-mode 6-arm controlled ablation (corpus-only TF-IDF fit, Naive RAG contamination vs 0.0% filtered/dedup/iso-token/OKF contamination), and governance rubric & payload sanitization.
+| Level | Goal | Cloud Cost | What You Need |
+| :--- | :--- | :--- | :--- |
+| **Level 1: Local Zero-Billing** | Reproduce full data, dbt, OKF v0.3, LangGraph, A2A, Graph, HITL, and security tests locally | `0 KRW` | Python 3.13 + `uv` (no GCP account required) |
+| **Level 2: Finance LoB on GCP** | Run read-only analytics agent over BigQuery `AGENTS` + GCS `OKF v0.3` + Vertex AI + Cloud Run | Low (BQ/GCS/Vertex pay-per-use) | `GOOGLE_CLOUD_PROJECT`, `GUOGLESTORE_BUCKET`, authenticated `gcloud` / ADC |
+| **Level 3: Full Enterprise (Ops + HITL + IaC)** | Add live Spanner Enterprise Graph, FGAC proposer/executor split, RS256/IAP SoD, ERP webhook, Gemini Enterprise, Terraform | Paid (Spanner Enterprise ~USD 3/day per 100 PU) | Level 2 + Spanner Enterprise + Secret Manager + optional VPC/ERP/IAP |
 
-### Infrastructure as Code (`infra/terraform/`)
-- `infra/terraform/` (`main.tf`, `variables.tf`, `outputs.tf`, `README.md`, `environments/prod.tfvars`, `environments/dev.tfvars`): Production-first hybrid cloud + on-prem Terraform blueprint (dataset-scoped BigQuery IAM, bucket-scoped GCS IAM, `deletion_protection` in `prod` on all Cloud Run services and Spanner DB, `/healthz` `startup_probe` + `liveness_probe` + explicit `ports { container_port = 8080 }` on all 3 Cloud Run services, Spanner FGAC Proposer `guoglestore-ops-${env}` mounting `OKF_ALLOW_LOCAL_FALLBACK=0` + `CLOUD_IAP_AUDIENCE` + `A2A_PUBLIC_URL` + opt-in `enable_ops_requester_jwt_auth` vs dedicated non-LLM Executor `guoglestore-exec-${env}` + `ops_executor` Cloud Run service gated on `enable_onprem_erp_secret || allow_unauthenticated_erp_calls` for clean Phase-1 bootstrap with `ops_executor_ingress` defaulting `INGRESS_TRAFFIC_INTERNAL_ONLY`, auto-injected `HITL_APPROVER_REQUIRE_EMAIL=1` whenever `cloud_iap_audience != ""`, multi-`kid` `hitl_jwt_public_keys` secret & `hitl_approver_jwt_jwks_uri` rotation support, Direct VPC Egress on `ops_executor` with `check "vpc_network_and_subnet_paired"`, ERP/DB Secret Manager scoped exclusively to `ops_executor`, Cloud Spanner Enterprise, wired Cloud SQL PG16 Regional HA with PITR `backup_configuration` + `ENCRYPTED_ONLY` SSL + `cloudsql.iam_authentication = "on"` + `trimsuffix` IAM DB user + `roles/cloudsql.instanceUser` + pinned Cloud SQL Auth Proxy v2 `--auto-iam-authn` sidecar on `127.0.0.1:5432` + Secret Manager URI for `PostgresSaver` interrupt flows, warm Cloud Run `min_instances=1` in `prod.tfvars` vs scale-to-zero in `dev.tfvars`).
+---
 
-## Environment & Commands
-- Python environment: `.venv/bin/python` (managed via `uv`).
-- Full zero-billing verification suite:
-  - `.venv/bin/dbt build --project-dir dbt_project --profiles-dir dbt_project --target duckdb`
-  - `.venv/bin/python -m pytest tests/ -v`
-  - `.venv/bin/python phase1_data/validate_okf.py okf_bundle --require-all-tiers --manifest-out generated/okf_manifest.json`
-  - `.venv/bin/python phase1_data/sync_agents_schema.py --dry-run-dir generated/agents_jsonl`
-- Live Google Cloud deployment (requires authenticated `gcloud` / ADC):
-  - `GOOGLE_CLOUD_PROJECT=<PROJECT_ID> GUOGLESTORE_BUCKET=<BUCKET> .venv/bin/python phase1_data/deploy_gcp.py`
+## 2. Canonical Commands
 
-## Non-Negotiable Repository Rules
-1. Never hardcode personal GCP project IDs or bucket names in tracked files; use `<PROJECT_ID>` / `<BUCKET>` / `<CLOUD_RUN_URL>` placeholders and read live values from env vars or CLI flags.
-2. Preserve all accounting invariants (KST `Asia/Seoul`, VAT-inclusive INT64 `*_krw`, 3-CTE `UNION ALL`: GMV by `ordered_at`, Recognized supply & `distinct_customers` by `raw_order_items.confirmed_at`, Refunds by `completed_date`, exact `NUMERIC '1.1'` + `ROUND_HALF_AWAY_FROM_ZERO`, Non-additive `distinct_customers`).
-3. Always use `location="global"` for Vertex AI Gemini 3/4 models (`gemini-3.8-flash`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-4-carbon`).
-4. Keep Read Plane (BigQuery Read-Only) strictly isolated from Write Plane (`phase3_enterprise/action_subgraph.py`).
-5. Never run `git push` without explicit user instruction.
+### Level 1 — Full Local Zero-Billing Setup & Verification
+```bash
+uv venv --python 3.13 .venv
+uv pip install --python .venv/bin/python -e ".[dbt-local]"
+
+.venv/bin/python phase1_data/generate_data.py --out-dir generated
+.venv/bin/dbt build --project-dir dbt_project --profiles-dir dbt_project --target duckdb
+.venv/bin/python phase1_data/validate_okf.py okf_bundle --require-all-tiers --manifest-out generated/okf_manifest.json
+.venv/bin/python phase1_data/sync_agents_schema.py --dry-run-dir generated/agents_jsonl
+.venv/bin/python -m pytest tests/ -v
+```
+
+### Local A2A Server & Local Evals (`0 KRW`)
+```bash
+LOB_PROFILE=all .venv/bin/uvicorn phase3_enterprise.a2a_server:create_a2a_asgi_app --factory --host 127.0.0.1 --port 8080
+.venv/bin/python eval/run_lob_eval.py --mode local
+.venv/bin/python eval/run_rag_vs_okf.py --mode local
+```
+
+### Level 2 — Deploy Finance Data & Knowledge to GCP
+```bash
+cp .env.example .env  # fill GOOGLE_CLOUD_PROJECT and GUOGLESTORE_BUCKET
+set -a && source .env && set +a  # Python scripts read os.environ directly (no python-dotenv)
+
+# Bootstrap BigQuery (guoglestore_raw, guoglestore_mart, AGENTS) + GCS (docs, okf_bundle, okf_manifest.json)
+# Pass --run-dbt to build mart via isolated dbt-bigquery (requires google-genai<3.0.0 so run via uvx)
+.venv/bin/python phase1_data/deploy_gcp.py --run-dbt
+
+# Deploy read-only Finance LoB Cloud Run A2A service
+CLOUD_RUN_SERVICE=guoglestore-finance-a2a LOB_PROFILE=finance bash phase3_enterprise/deploy_cloud_run.sh
+```
+
+### Level 3 — Live Spanner Graph, Separated Ops/Executor & Terraform Order
+Follow this exact order to avoid IAM/DDL bootstrap failures:
+1. Run Level 2 (`phase1_data/deploy_gcp.py --run-dbt`) so BigQuery datasets exist before dataset-level IAM bindings.
+2. Provision Spanner Enterprise (`guoglestore-graph / guoglestore`) and apply DDL in order:
+   `phase3_enterprise/spanner_graph_schema.sql` -> `phase3_enterprise/spanner_fgac.sql` -> `phase3_enterprise/deploy_spanner_graph.py`.
+3. Populate Secret Manager versions (`onprem_erp_token`, `hitl_jwt_public_key` or `hitl_jwt_public_keys`) before enabling `ops-executor`.
+4. Deploy separated services via `phase3_enterprise/deploy_cloud_run.sh` (`LOB_PROFILE=ops` and `LOB_PROFILE=ops-executor`) or 2-phase `infra/terraform/` (see `infra/terraform/README.md`).
+5. Optional: register Finance and Ops services in Gemini Enterprise via `phase3_enterprise/register_gemini_enterprise.py --lob-profile finance|ops`.
+6. Cost hygiene: delete idle Spanner Enterprise instances when finished (`gcloud spanner instances delete guoglestore-graph --project=<PROJECT_ID> --quiet`).
+
+---
+
+## 3. Task Playbooks (Where to Edit for Common Requests)
+
+### A. Adapt Finance LoB to Your Own Company Schema & Metrics (Fork & Adapt)
+1. Replace synthetic fixtures (`phase1_data/generate_data.py`) or point `dbt_project/models/sources.yml` to your BigQuery raw datasets.
+2. Update mart SQL and schema tests in `dbt_project/models/marts/` and domain skill prose in `dbt_project/agents/guoglestore_retail_analyst.md`.
+3. Update dataset allowlists across `phase2_agent/tools_bq.py` (`allowed_datasets` in `validate_readonly_sql` and `datasets` in `BigQueryToolKit.list_tables`), `phase3_enterprise/deploy_cloud_run.sh` (`BQ_ALLOWED_DATASETS`), and `infra/terraform/main.tf` (dataset IAM bindings), plus system prompt/card metadata in `phase2_agent/agent.py` & `phase3_enterprise/finance_agent_card.json`.
+4. Replace policy/metric docs under `okf_bundle/` (keep valid OKF v0.3 frontmatter with non-empty `lob_scope`), run `phase1_data/validate_okf.py`, and update `eval/dev_queries.yaml` + `eval/holdout_queries.yaml`.
+5. Run the Level 1 verification commands and ensure `dbt build` + `pytest` pass.
+
+### B. Add or Update an OKF v0.3 Policy / Incident Document
+1. Add/edit Markdown under `okf_bundle/{policies,metrics,tables}/` with required YAML frontmatter: `title`, `status` (`draft|stable|deprecated`), `stale_after` (`YYYY-MM-DD`, required under `policies/` & `metrics/`), `generated.{at,by}`, `verified.{at,by}` (human approval uses `human:<role>` and `verified.at >= generated.at`), `lob_scope` (non-empty list such as `["finance"]`, `["ops_md_qa"]`, `["ops_vip_cs"]`), and `superseded_by` if `deprecated`.
+2. Update the parent directory `index.md` (no frontmatter) and prepend a dated entry to `okf_bundle/log.md` (newest-first, no frontmatter).
+3. Validate and regenerate manifest: `.venv/bin/python phase1_data/validate_okf.py okf_bundle --manifest-out generated/okf_manifest.json` (add `--require-all-tiers` only when preserving all 3 demo tiers).
+
+### C. Add or Modify a HITL Operational Action / Policy Cap
+1. Update the authoritative policy Markdown in `okf_bundle/policies/` (`status: stable`, `verified.by: human:...`).
+2. Update deterministic code caps, RBAC roles (`APPROVER_ROLES_BY_ACTION`, `CROSS_ENTITY_SETOFF_APPROVER_ROLES`), and `ActionType` enum in `phase3_enterprise/action_subgraph.py`.
+3. Mirror any `ActionType` `CHECK` constraint changes in `phase3_enterprise/spanner_graph_schema.sql` and `ActionProposalStore` SQLite DDL (`action_subgraph.py`).
+4. Wire the proposal tool in `phase3_enterprise/ops_agent.py` (never hardcode policy amounts/roles in prompts or Agent Cards; require in-turn evidence + policy read).
+5. Add regression assertions in `tests/test_phase3_local.py` and `tests/test_security_redteam.py` (including policy-to-code parity checks).
+
+### D. Run or Extend Evaluations
+- Finance Eval (Exp 1 / 2 / 2B): `eval/dev_queries.yaml`, `eval/holdout_queries.yaml`, `eval/natural_queries.yaml`, runner `eval/run_eval.py` (`use_query_cache=False`).
+- Cross-LoB Router & Ops Eval (Exp 3A / 3B): `eval/routing_queries.yaml`, `eval/lob_ops_queries.yaml`, runner `eval/run_lob_eval.py --mode local|live`.
+- RAG vs OKF 6-Arm Ablation (Exp 4): `eval/run_rag_vs_okf.py --mode local|live`.
+
+---
+
+## 4. Repository Map
+
+| Path | Responsibility | Key Files / Entry Points |
+| :--- | :--- | :--- |
+| `phase1_data/` | Deterministic dataset, `AGENTS` catalog sync, OKF validator, GCP bootstrap | `generate_data.py`, `sync_agents_schema.py`, `validate_okf.py`, `deploy_gcp.py` |
+| `dbt_project/` | Real `dbt-core==1.12.8` project (`duckdb` local / `bigquery` live) | `models/sources.yml`, `models/marts/mart_retail_net_revenue_monthly.sql`, `macros/sql_dialect.sql`, `agents/guoglestore_retail_analyst.md` |
+| `okf_bundle/` | Curated OKF v0.3 knowledge bundle (10 concept docs + 5 nav = 15 files) | `index.md`, `log.md`, `metrics/`, `policies/`, `tables/` |
+| `phase2_agent/` | Read-only Finance LoB LangChain/LangGraph agent (`v0`–`v3`) | `agent.py`, `tools_bq.py` (lexical SQL validator + 500MB cap), `tools_gcs.py` (120s TTL manifest + 256KB bounded read) |
+| `phase3_enterprise/` | A2A `v0.3.0+v1.0` ASGI server, Ops agent, Spanner Graph/FGAC, CQRS HITL, deploy scripts | `a2a_server.py`, `ops_agent.py`, `action_subgraph.py`, `spanner_live.py`, `local_graph_engine.py`, `spanner_graph_schema.sql`, `spanner_fgac.sql`, `spanner_blast_radius.gql`, `deploy_cloud_run.sh`, `Dockerfile`, `deploy_agent_engine_a2a.py`, `register_gemini_enterprise.py`, `*_agent_card.json` |
+| `eval/` | Deterministic & live Vertex AI evaluation suites + recorded results | `run_eval.py`, `run_lob_eval.py`, `run_rag_vs_okf.py`, `*.yaml`, `results/` |
+| `infra/terraform/` | Multi-env (`dev`/`prod`) hybrid GCP + on-prem ERP Terraform blueprint | `main.tf`, `variables.tf`, `outputs.tf`, `environments/{dev,prod}.tfvars`, `README.md` |
+| `tests/` | 62 zero-billing unit, parity, eval, and red-team security tests | `test_dbt_parity.py` (1), `test_phase1_invariants.py` (8), `test_phase2_eval.py` (11), `test_phase3_local.py` (17), `test_lob_eval.py` (9), `test_rag_vs_okf.py` (5), `test_security_redteam.py` (11) |
+
+---
+
+## 5. Verified Baselines (Current `main`)
+
+- **Local CI (`.github/workflows/ci.yml`)**: `dbt build --target duckdb` `86` nodes (`1` mart + `85` tests, `±0 KRW` parity, `159` mart rows), `validate_okf.py` `10` concept docs (3 tiers), `pytest tests/` `62 passed`.
+- **Exp 1 / 2 / 2B (`eval/results/eval_summary.md`)**: `v3` Dev `100% (5/5)` (`1.2` SQL, `-83%` bytes processed), Holdout `pass@1 77.8%` / `pass^3 33.3%` vs `v0 0.0%`, Exp 2 `combined` `100% (8/8)` (`-74%` proc), Exp 2B Natural `100% (5/5)` (`-75%` proc); 72 unique runs / `USD 7.72`.
+- **Exp 3 (`eval/results/lob_eval_summary.md`)**: Exp 3A Router (`gemini-4-hydrogen`) `12/12` incl. `3/3` OOS (`6.38s`, `USD 0.061`); Exp 3B Ops (`gemini-4-neon`) `6/6` (`39.70s`, `USD 0.383`, `0.0%` unauthorized writes); combined 18Q `USD 0.444`.
+- **Exp 4 (`eval/results/rag_vs_okf_summary.md`)**: 6-arm controlled ablation (`n=4, k=1`, `USD 0.175`): Naive RAG `33.3%` contam / `25.0%` pass vs Filtered `0.0%/0.0%` vs +Notices `0.0%/25.0%` vs +DocDedup `0.0%/25.0%` vs Iso-Token Top-10 `0.0%/100.0%` (`10.8k` in) vs OKF v0.3 Whole-Doc `0.0%/100.0%` (`13.7k` in).
+
+---
+
+## 6. Non-Negotiable Rules
+
+1. **No Hardcoded Cloud IDs or Secrets**: Always use `<PROJECT_ID>`, `<BUCKET>`, `<CLOUD_RUN_URL>` placeholders in tracked files; read live values from env vars or Secret Manager.
+2. **Accounting Invariants**: KST (`Asia/Seoul`), VAT-inclusive INT64 `*_krw` (`cost_krw` VAT-exclusive), 3-CTE `UNION ALL` (`ordered_at` GMV, `raw_order_items.confirmed_at` recognized supply & `distinct_customers`, `completed_date` completed refunds), `NUMERIC '1.1'` + `ROUND_HALF_AWAY_FROM_ZERO`, non-additive `distinct_customers`.
+3. **Vertex AI Gemini 3/4 Endpoint**: Always use `VERTEX_LOCATION=global` for `gemini-3.8-flash`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`.
+4. **CQRS & SoD Isolation**: Keep Read Plane (`phase2_agent/tools_bq.py`, Finance SA) isolated from Write Plane (`phase3_enterprise/action_subgraph.py`, `ops_agent.py`, `ops-executor` SA). Never import BigQuery clients in `action_subgraph.py`; never expose `/actions/{id}/decision` or `/reconcile` on `finance` or `ops` profiles.
+5. **Fail Closed in Live Mode**: When `GUOGLESTORE_LIVE_MODE=1`, do not fall back to local CSVs, local OKF bundles (`OKF_ALLOW_LOCAL_FALLBACK=0`), stub ERP executors, or unverified approvers/requesters.
+6. **Version Control Safety**: Never run `git push` without explicit user confirmation.

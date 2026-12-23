@@ -152,8 +152,8 @@ variable "ops_executor_ingress" {
 
 variable "cloud_sql_proxy_image" {
   type        = string
-  default     = "gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.14.3"
-  description = "Pinned Cloud SQL Auth Proxy v2 sidecar image used for --auto-iam-authn PostgreSQL connectivity."
+  default     = "gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.28.2"
+  description = "Pinned Cloud SQL Auth Proxy v2 sidecar image used for --auto-iam-authn PostgreSQL connectivity (override with the latest v2 patch tag when deploying)."
 }
 
 variable "hitl_jwt_issuer" {

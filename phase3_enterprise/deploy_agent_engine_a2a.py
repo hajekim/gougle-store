@@ -6,11 +6,15 @@ Architecture note:
   `phase3_enterprise.ops_agent.run_ops_agent` for Ops LoB) — NO Google ADK
   dependency is required.
 - SDK version constraint (verified against `google-cloud-aiplatform==2.13.0`):
-  Vertex AI Agent Engine's `A2aAgent` template expects `a2a-sdk>=0.3.0,<1.0.0`
-  (specifically `a2a.types.TransportProtocol` and `a2a.server.apps.rest.rest_adapter.RESTAdapter`),
-  whereas the standalone Cloud Run server (`phase3_enterprise/a2a_server.py`) uses
-  `a2a-sdk==1.4.1` (A2A v1.0). Run this deployer from an environment with
-  `google-cloud-aiplatform[agent_engines]` and `a2a-sdk[http-server]>=0.3.0,<1.0.0`.
+  The `vertexai.preview.reasoning_engines.templates.a2a.A2aAgent` template used here
+  expects `a2a-sdk>=0.3.0,<1.0.0` (specifically `a2a.types.TransportProtocol` and
+  `a2a.server.apps.rest.rest_adapter.RESTAdapter`), whereas the GA template
+  `vertexai.agent_engines.templates.a2a` in `2.13.0` supports `a2a-sdk>=1.0`
+  (note `google-cloud-aiplatform==2.13.0` still pins `google-genai<3.0.0`).
+  The standalone Cloud Run server (`phase3_enterprise/a2a_server.py`) runs on
+  `a2a-sdk==1.4.1` and `google-genai==3.12.0` without this constraint. Run this
+  deployer from an isolated environment with `google-cloud-aiplatform[agent_engines]`
+  and `a2a-sdk[http-server]>=0.3.0,<1.0.0`.
 """
 
 from __future__ import annotations

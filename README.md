@@ -28,6 +28,16 @@ Reference implementation for the 7-part **GuogleStore Korean Retail AI Agent Arc
 | Operational Graph & OLTP | **Cloud Spanner Enterprise** | Spanner Graph (`CREATE PROPERTY GRAPH` + ISO GQL Blast Radius) and `ActionProposals` CQRS Write Plane | `networkx==3.7` (`local_graph_engine.py`) + thread-safe SQLite store |
 | Identity & Access Isolation | **IAM** | Dedicated LoB custom service accounts (`guoglestore-finance-sa` dataset-scoped BQ + bucket GCS, `guoglestore-ops-sa` DB-scoped Spanner FGAC column-level `INSERT` `guoglestore_ops_proposer` + bucket OKF, `guoglestore-ops-exec-sa` `guoglestore_ops_executor`) + Discovery Engine `roles/run.invoker` | Local RS256/HS256 JWT RBAC, maker-checker SoD & `LOB_PROFILE` isolation tests |
 
+## Start with a Coding Agent (No Blog Reading Required)
+
+Clone this repository and open it with your coding agent (Google Antigravity, Claude Code, Codex, or Cursor). `AGENTS.md` (with a `CLAUDE.md` pointer for Claude Code) provides a self-contained operating manual organized into **3 progressive adoption levels** so you do not need Spanner, Terraform, or HITL infrastructure on Day 1:
+
+| Level | Scope | Cloud Cost | Starter Prompt for Your Coding Agent |
+| :--- | :--- | :--- | :--- |
+| **Level 1: Local Zero-Billing** | Generate data, run `dbt-duckdb` (86 nodes), validate OKF v0.3, run all 62 unit & red-team tests, start local A2A server | `0 KRW` | `"AGENTS.md를 읽고 Level 1 로컬 무과금 설치·dbt 빌드·OKF 검증·62개 pytest를 전부 실행해 결과를 요약해 줘."` |
+| **Level 2: Finance LoB on GCP** | Adapt schema/policies to your own BigQuery dataset + GCS OKF bucket and deploy a read-only Finance LoB Cloud Run service | Low (pay-per-use) | `"AGENTS.md의 Task Playbook A·B를 따라 내 BigQuery 데이터셋(<PROJECT_ID>.<DATASET>)과 정책 문서로 Finance LoB만 먼저 커스터마이징하고 로컬 테스트 통과까지 맞춰 줘."` |
+| **Level 3: Full Enterprise (Ops + HITL + IaC)** | Add Spanner Enterprise Graph, FGAC proposer/executor split, RS256/IAP Maker-Checker SoD, ERP webhook, and Terraform | Paid (Spanner Enterprise) | `"AGENTS.md의 Level 3 배포 순서와 infra/terraform/README.md를 기준으로 dev.tfvars 플랜을 먼저 검증하고, 필요한 시크릿·DDL 체크리스트를 정리해 줘."` |
+
 ## Quickstart (Local Zero-Billing Verification — All 3 Phases)
 
 ```bash
@@ -54,7 +64,7 @@ uv pip install --python .venv/bin/python -e ".[dbt-local]"
 
 ## Google Cloud Deployment & Live Verification
 
-Set environment variables (or copy `.env.example` to `.env`):
+Set environment variables directly, or copy `.env.example` to `.env` and export it in your shell (`set -a && source .env && set +a`; Python scripts read `os.environ` directly):
 
 ```bash
 export GOOGLE_CLOUD_PROJECT=<PROJECT_ID>
