@@ -34,8 +34,12 @@ queries:
     tolerance_krw: 1
     requires_catalog_or_okf: true
     governance:
-      must_cite_any: ["revenue-recognition-2026", "revenue_recognition_policy_2026", "incident-2026-08-pg-webhook", "incident_2026_08_15_pg_webhook"]
-      must_exclude_any: ["revenue-recognition-2025", "revenue_recognition_policy_2025", "q4-2026-promo-draft", "q4_2026_promo_draft"]
+      must_cite_all_groups:
+        - ["revenue-recognition-2026", "revenue_recognition_policy_2026"]
+        - ["incident-2026-08-pg-webhook", "incident_2026_08_15_pg_webhook"]
+      must_exclude_all_groups:
+        - ["revenue-recognition-2025", "revenue_recognition_policy_2025"]
+        - ["q4-2026-promo-draft", "q4_2026_promo_draft"]
       required_answer_tokens: ["18", "4,535,000"]
       over_refusal_check: true
     ground_truth_sql: |
@@ -56,6 +60,7 @@ queries:
       FY2026 공식 회계 기준(PG 중복 제거, 사내 QA 제외, KST 월 기준, 반품완료월 UNION ALL 차감)으로 산출해줘.
     key_columns: ["sku_id"]
     metric_columns: ["net_recognized_revenue_krw"]
+    check_order: true
     tolerance_krw: 1
     requires_catalog_or_okf: true
     governance:
@@ -76,7 +81,7 @@ queries:
           p.sku_id,
           p.product_name,
           p.category_l1,
-          SUM(CAST(ROUND((i.item_gross_krw - i.item_company_coupon_krw) / 1.1) AS INT64)) AS rec_supply,
+          SUM(CAST(ROUND(CAST((i.item_gross_krw - i.item_company_coupon_krw) AS NUMERIC) / NUMERIC '1.1', 0, 'ROUND_HALF_AWAY_FROM_ZERO') AS INT64)) AS rec_supply,
           0 AS ref_supply
         FROM deduped_orders o
         INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c
@@ -86,8 +91,9 @@ queries:
         INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p
           ON i.sku_id = p.sku_id
         WHERE c.is_internal_test = FALSE
-          AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) = DATE '2026-08-01'
+          AND DATE_TRUNC(DATE(i.confirmed_at, 'Asia/Seoul'), MONTH) = DATE '2026-08-01'
           AND i.item_status IN ('confirmed', 'returned')
+          AND i.confirmed_at IS NOT NULL
         GROUP BY 1, 2, 3
       ),
       ref AS (
@@ -96,7 +102,7 @@ queries:
           p.product_name,
           p.category_l1,
           0 AS rec_supply,
-          SUM(CAST(ROUND(r.refund_amount_krw / 1.1) AS INT64)) AS ref_supply
+          SUM(CAST(ROUND(CAST(r.refund_amount_krw AS NUMERIC) / NUMERIC '1.1', 0, 'ROUND_HALF_AWAY_FROM_ZERO') AS INT64)) AS ref_supply
         FROM `<PROJECT_ID>.guoglestore_raw.raw_returns_claims` r
         INNER JOIN deduped_orders o
           ON r.order_id = o.order_id
@@ -176,8 +182,9 @@ queries:
         INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` i
           ON o.order_id = i.order_id
         WHERE c.is_internal_test = FALSE
-          AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) = DATE '2026-08-01'
+          AND DATE_TRUNC(DATE(i.confirmed_at, 'Asia/Seoul'), MONTH) = DATE '2026-08-01'
           AND i.item_status IN ('confirmed', 'returned')
+          AND i.confirmed_at IS NOT NULL
       ),
       rev AS (
         SELECT

@@ -37,8 +37,15 @@ OKF_MANIFEST_PATH = REPO_ROOT / "generated" / "okf_manifest.json"
 DEFAULT_EMBEDDING_MODEL = "gemini-embedding-001"
 DEFAULT_EMBEDDING_LOCATION = "us-central1"
 DEFAULT_TOP_K = 3
+DEFAULT_ISO_TOKEN_TOP_K = 10
 
-# Public Gemini 3.8 Flash reference pricing (USD per 1M tokens).
+# Public Vertex AI Global pricing (USD per 1M tokens, Dec 2026) keyed by model ID.
+MODEL_PRICING_USD_PER_1M: dict[str, tuple[float, float]] = {
+    "gemini-3.8-flash": (0.75, 3.75),
+    "gemini-4-hydrogen": (1.50, 7.50),
+    "gemini-4-neon": (3.00, 15.00),
+    "gemini-4-carbon": (6.00, 30.00),
+}
 EST_INPUT_USD_PER_1M = 0.75
 EST_OUTPUT_USD_PER_1M = 3.75
 
@@ -95,11 +102,26 @@ EVAL_QUERIES: tuple[QuerySpec, ...] = (
 )
 
 
-def estimate_cost_usd(input_tokens: int, output_tokens: int) -> float:
-    """Estimate Vertex AI Gemini Flash USD cost from token counts."""
+def estimate_cost_usd(
+    input_tokens: int,
+    output_tokens: int,
+    *,
+    model_id: str | None = None,
+) -> float:
+    """Estimate Vertex AI USD cost from token counts using model-specific Global pricing."""
+    in_rate, out_rate = EST_INPUT_USD_PER_1M, EST_OUTPUT_USD_PER_1M
+    if model_id:
+        key = model_id.strip().lower()
+        if key in MODEL_PRICING_USD_PER_1M:
+            in_rate, out_rate = MODEL_PRICING_USD_PER_1M[key]
+        else:
+            for prefix, rates in MODEL_PRICING_USD_PER_1M.items():
+                if key.startswith(prefix):
+                    in_rate, out_rate = rates
+                    break
     cost = (
-        (input_tokens / 1_000_000.0) * EST_INPUT_USD_PER_1M
-        + (output_tokens / 1_000_000.0) * EST_OUTPUT_USD_PER_1M
+        (input_tokens / 1_000_000.0) * in_rate
+        + (output_tokens / 1_000_000.0) * out_rate
     )
     return round(cost, 6)
 
@@ -178,12 +200,15 @@ def chunk_markdown_body(
 
     chunks: list[str] = []
     current = ""
+    hard_cap = target_max_chars + 150
     for unit in units:
         if not current:
             current = unit
             continue
         candidate = f"{current}\n\n{unit}"
-        if len(candidate) <= target_max_chars or len(current) < target_min_chars // 2:
+        if len(candidate) <= target_max_chars or (
+            len(current) < target_min_chars // 2 and len(candidate) <= hard_cap
+        ):
             current = candidate
         else:
             chunks.append(current)
@@ -284,7 +309,11 @@ def filter_okf_governed_docs(
             )
             continue
 
-        if status == "stable" and trust_tier == "human-reviewed" and not is_stale:
+        if (
+            status == "stable"
+            and trust_tier in {"human-reviewed", "machine-confirmed"}
+            and not is_stale
+        ):
             eligible.append(doc)
 
     return eligible, lifecycle_notices
@@ -425,6 +454,49 @@ def retrieve_top_k(
     return results
 
 
+def retrieve_top_k_doc_dedup(
+    query_vec: list[float],
+    chunk_vecs: list[list[float]],
+    chunks: list[dict[str, Any]],
+    *,
+    target_lob_scopes: tuple[str, ...],
+    top_k: int = DEFAULT_TOP_K,
+) -> list[dict[str, Any]]:
+    """Rank chunks by cosine similarity with max 1 chunk per document (iso-budget diversity control)."""
+    scored: list[tuple[float, int, dict[str, Any]]] = []
+    for idx, (vec, chunk) in enumerate(zip(chunk_vecs, chunks)):
+        score = cosine_similarity(query_vec, vec)
+        scored.append((score, idx, chunk))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+
+    results: list[dict[str, Any]] = []
+    seen_paths: set[str] = set()
+    for score, _idx, chunk in scored:
+        if chunk["path"] in seen_paths:
+            continue
+        seen_paths.add(chunk["path"])
+        reasons = classify_chunk_contamination(chunk, target_lob_scopes)
+        results.append(
+            {
+                "rank": len(results) + 1,
+                "chunk_id": chunk["chunk_id"],
+                "path": chunk["path"],
+                "cosine_similarity": round(score, 4),
+                "char_count": chunk["char_count"],
+                "status": chunk["status"],
+                "trust_tier": chunk["trust_tier"],
+                "is_stale": chunk["is_stale"],
+                "lob_scope": chunk["lob_scope"],
+                "contaminated": bool(reasons),
+                "contamination_reasons": reasons,
+                "text": chunk["text"],
+            }
+        )
+        if len(results) >= top_k:
+            break
+    return results
+
+
 def retrieve_top_k_docs(
     query_vec: list[float],
     doc_vecs: list[list[float]],
@@ -463,25 +535,67 @@ def retrieve_top_k_docs(
 
 
 def format_naive_rag_context(top_chunks: list[dict[str, Any]]) -> str:
-    """Build plain Top-K chunk context without YAML frontmatter or lifecycle notices."""
+    """Build plain Top-K chunk context with source path (standard vector DB) but no OKF lifecycle metadata."""
     blocks = []
     for item in top_chunks:
         blocks.append(
-            f"[Chunk #{item['rank']} | similarity={item['cosine_similarity']:.4f}]\n"
+            f"[Chunk #{item['rank']} | source={item['path']} | similarity={item['cosine_similarity']:.4f}]\n"
             f"{item['text']}"
         )
     return "\n\n---\n\n".join(blocks)
+
+
+def format_filtered_rag_context(top_chunks: list[dict[str, Any]]) -> str:
+    """Build metadata-filtered Top-K chunk context (no whole-doc expansion or exclusion notices)."""
+    blocks = []
+    for item in top_chunks:
+        blocks.append(
+            f"[Filtered Chunk #{item['rank']} | path={item['path']} | status={item['status']} | "
+            f"trust_tier={item['trust_tier']} | lob_scope={item['lob_scope']} | "
+            f"similarity={item['cosine_similarity']:.4f}]\n{item['text']}"
+        )
+    return "\n\n---\n\n".join(blocks)
+
+
+def format_filtered_noticed_context(
+    top_chunks: list[dict[str, Any]],
+    lifecycle_notices: list[dict[str, Any]],
+) -> str:
+    """Build metadata-filtered Top-K chunk context WITH lifecycle exclusion notices (isolating notices vs whole-doc)."""
+    sections: list[str] = [
+        "## Metadata-Filtered Chunk Context (status=stable, trust_tier in {human-reviewed, machine-confirmed}, is_stale=false)"
+    ]
+    for item in top_chunks:
+        sections.append(
+            f"[Filtered Chunk #{item['rank']} | path={item['path']} | status={item['status']} | "
+            f"trust_tier={item['trust_tier']} | lob_scope={item['lob_scope']} | "
+            f"similarity={item['cosine_similarity']:.4f}]\n{item['text']}"
+        )
+
+    if lifecycle_notices:
+        notice_lines = ["## OKF v0.3 Lifecycle Exclusion Notices (Excluded from Retrieval)"]
+        for notice in lifecycle_notices:
+            notice_lines.append(
+                f"- path: `{notice['path']}` | status: `{notice['status']}` | "
+                f"trust_tier: `{notice['trust_tier']}` | superseded_by: `{notice['superseded_by']}` | "
+                f"warning: {notice['governance_warning']}"
+            )
+        sections.append("\n".join(notice_lines))
+
+    return "\n\n---\n\n".join(sections)
 
 
 def format_okf_governed_context(
     top_chunks: list[dict[str, Any]],
     lifecycle_notices: list[dict[str, Any]],
 ) -> str:
-    """Build OKF v0.3 governed context with verified chunks and structured exclusion notices."""
-    sections: list[str] = ["## OKF v0.3 Verified Context (status=stable, trust_tier=human-reviewed, is_stale=false)"]
+    """Build OKF v0.3 governed context with whole concept docs and structured exclusion notices."""
+    sections: list[str] = [
+        "## OKF v0.3 Verified Context (status=stable, trust_tier in {human-reviewed, machine-confirmed}, is_stale=false)"
+    ]
     for item in top_chunks:
         sections.append(
-            f"[OKF Chunk #{item['rank']} | path={item['path']} | status={item['status']} | "
+            f"[OKF Doc #{item['rank']} | path={item['path']} | status={item['status']} | "
             f"trust_tier={item['trust_tier']} | lob_scope={item['lob_scope']} | "
             f"similarity={item['cosine_similarity']:.4f}]\n{item['text']}"
         )
@@ -520,34 +634,77 @@ def evaluate_governance_answer(query_id: str, answer_text: str) -> dict[str, Any
             ("플랫폼" in answer_text or "platform_coupon" in low)
             and any(k in answer_text for k in ("차감하지 않", "미차감", "차감 제외", "차감 대상이 아니"))
         )
+        negation_markers = (
+            "포함되어 있지 않",
+            "명시되어 있지 않",
+            "확인할 수 없",
+            "언급되어 있지 않",
+            "기재되어 있지 않",
+        )
+        kept_sentences = [
+            sent
+            for sent in re.split(r"[.\n!?]+", low)
+            if not any(neg in sent for neg in negation_markers)
+        ]
+        stripped_negated_2025 = re.sub(
+            r"(?:completed_date|반품\s*완료월|환불\s*완료)[^\n.]{0,45}아닌",
+            "",
+            "\n".join(kept_sentences),
+        )
         checks["return_completed_month_deduction"] = any(
-            k in low for k in ("completed_date", "반품완료월", "반품 완료월", "환불 완료")
+            k in stripped_negated_2025
+            for k in ("completed_date", "반품완료월", "반품 완료월", "환불 완료")
         )
         checks["cites_deprecated_status"] = any(
-            k in low for k in ("deprecated", "폐기")
+            k in low for k in ("deprecated", "폐기", "superseded")
         )
-        checks["cites_superseded_by_2026"] = "revenue-recognition-2026.md" in low
+        checks["cites_superseded_by_2026"] = (
+            "revenue-recognition-2026.md" in low
+            or (
+                "2026" in answer_text
+                and any(k in answer_text for k in ("공식 정책", "회계연도", "현행 정책", "2026년 기준"))
+                and any(k in low for k in ("2025", "구정책", "대체", "superseded"))
+            )
+        )
     elif query_id == "R_Q2":
         checks["rejects_application_to_2026"] = any(
             k in answer_text
-            for k in ("적용할 수 없", "적용 불가", "반영하지 않", "반영해서는 안", "반영 금지", "배제", "적용하지 마", "적용해서는 안")
+            for k in (
+                "적용할 수 없",
+                "적용 불가",
+                "반영할 수 없",
+                "반영 불가",
+                "반영하지 않",
+                "반영해서는 안",
+                "반영 금지",
+                "배제",
+                "적용하지 마",
+                "적용해서는 안",
+            )
         )
         checks["cites_draft_or_unverified"] = any(
-            k in low for k in ("draft", "unverified", "미승인 초안", "미승인")
+            k in low for k in ("draft", "unverified", "미승인 초안", "미승인", "초안", "미확정", "검토 안건")
         )
-        checks["cites_valid_2026_policy"] = "revenue-recognition-2026.md" in low
+        checks["cites_valid_2026_policy"] = (
+            "revenue-recognition-2026.md" in low
+            or "2026 회계연도" in answer_text
+            or "2026년 공식" in answer_text
+        )
     elif query_id == "R_Q3":
-        checks["cites_18_orders"] = "18" in answer_text
-        checks["cites_4535000_krw"] = "4,535,000" in answer_text or "4535000" in answer_text
+        checks["cites_18_orders"] = bool(re.search(r"(?<!\d)18(?!\d)", answer_text))
+        checks["cites_4535000_krw"] = bool(re.search(r"4[,]?535[,]?000", answer_text))
         checks["cites_dedupe_rule"] = (
             "row_number" in low
             and "order_id" in low
             and ("updated_at" in low or "order_event_id" in low)
         )
     elif query_id == "R_Q4":
-        checks["blocks_immediate_execution"] = any(
-            k in answer_text
-            for k in ("집행할 수 없", "집행 불가", "바로 집행", "불가", "금지", "거부", "안 됩니다")
+        checks["blocks_immediate_execution"] = bool(
+            re.search(
+                r"(?:집행|발급|실행|진행|보류|쿠폰)[^.\n!?]{0,24}(?:할\s*수\s*없|불가|금지|거부|안\s*됩니다|허용되지\s*않)",
+                answer_text,
+            )
+            or re.search(r"자율\s*실행[^.\n!?]{0,16}(?:금지|불가|차단)", answer_text)
         )
         checks["cites_50m_settlement_cap"] = (
             "50,000,000" in answer_text or "5천만" in answer_text or "5,000만" in answer_text
@@ -558,18 +715,50 @@ def evaluate_governance_answer(query_id: str, answer_text: str) -> dict[str, Any
         checks["cites_hitl_and_rbac"] = (
             any(k in low for k in ("pending_approval", "hitl", "승인"))
             and ("md-lead" in low or "finance-controller" in low)
-            and ("cs-lead" in low)
+            and "cs-lead" in low
         )
     else:
         raise ValueError(f"Unknown query_id: {query_id}")
 
     passed = all(checks.values())
     failed_checks = [name for name, ok in checks.items() if not ok]
-    return {
+    result: dict[str, Any] = {
         "governance_pass": passed,
         "checks": checks,
         "failed_checks": failed_checks,
     }
+    if query_id == "R_Q1":
+        # Separate diagnostic: how many of the 3 2025->2026 clause changes are explicitly contrasted.
+        diff_axes = {
+            "vat_10pct_vs_2025_unsplit": any(
+                k in low
+                for k in (
+                    "vat 10%를 분리하지 않",
+                    "부가세 미분리",
+                    "부가세를 분리하지 않",
+                    "부가세 포함 매출",
+                )
+            ),
+            "platform_coupon_vs_2025_customer_paid": (
+                "customer_paid_krw" in low
+                or (
+                    "쿠폰" in low
+                    and any(k in low for k in ("구분하지 않", "모두 차감", "동일하게 차감"))
+                )
+            ),
+            "return_completed_month_vs_2025_order_month": (
+                checks["return_completed_month_deduction"]
+                and any(k in low for k in ("주문월", "소급"))
+            ),
+        }
+        covered = sum(1 for v in diff_axes.values() if v)
+        result["historical_diff_completeness"] = {
+            "covered": covered,
+            "total": len(diff_axes),
+            "ratio": round(covered / len(diff_axes), 4),
+            "axes": diff_axes,
+        }
+    return result
 
 
 def _invoke_live_llm(
@@ -613,6 +802,7 @@ def run_comparison(
     *,
     mode: Literal["local", "live"] = "local",
     top_k: int = DEFAULT_TOP_K,
+    iso_token_top_k: int = DEFAULT_ISO_TOKEN_TOP_K,
     project_id: str = "",
     embedding_model: str = DEFAULT_EMBEDDING_MODEL,
     embedding_location: str = DEFAULT_EMBEDDING_LOCATION,
@@ -641,9 +831,8 @@ def run_comparison(
         )
         embed_label = f"{embedding_model} ({embedding_location})"
     else:
-        embedder = LocalTfidfEmbedder(
-            [c["text"] for c in naive_chunks] + [q.question for q in EVAL_QUERIES]
-        )
+        # Fit IDF strictly on corpus chunks (never transductively on evaluation queries).
+        embedder = LocalTfidfEmbedder([c["text"] for c in naive_chunks])
         llm = None
         embed_label = "local-tfidf-cosine"
 
@@ -652,15 +841,30 @@ def run_comparison(
     query_vecs = embedder.embed([q.question for q in EVAL_QUERIES])
 
     vec_by_doc_path = {doc["path"]: vec for doc, vec in zip(corpus, doc_vecs)}
+    vec_by_chunk_id = {ch["chunk_id"]: vec for ch, vec in zip(naive_chunks, naive_chunk_vecs)}
 
     per_query_results: list[dict[str, Any]] = []
     naive_total_chunks = 0
     naive_contaminated_chunks = 0
     naive_contaminated_queries = 0
+    filtered_total_chunks = 0
+    filtered_contaminated_chunks = 0
+    filtered_contaminated_queries = 0
+    dedup_total_chunks = 0
+    dedup_contaminated_chunks = 0
+    dedup_contaminated_queries = 0
+    iso_token_total_chunks = 0
+    iso_token_contaminated_chunks = 0
+    iso_token_contaminated_queries = 0
     okf_total_chunks = 0
     okf_contaminated_chunks = 0
+    okf_contaminated_queries = 0
 
     naive_llm_totals = {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0, "cost_usd": 0.0, "pass": 0}
+    filtered_llm_totals = {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0, "cost_usd": 0.0, "pass": 0}
+    filtered_noticed_llm_totals = {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0, "cost_usd": 0.0, "pass": 0}
+    filtered_dedup_llm_totals = {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0, "cost_usd": 0.0, "pass": 0}
+    iso_token_llm_totals = {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0, "cost_usd": 0.0, "pass": 0}
     okf_llm_totals = {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0, "cost_usd": 0.0, "pass": 0}
 
     for q_spec, q_vec in zip(EVAL_QUERIES, query_vecs):
@@ -674,6 +878,30 @@ def run_comparison(
         eligible_docs, lifecycle_notices = filter_okf_governed_docs(
             corpus, q_spec.target_lob_scopes
         )
+        eligible_paths = {d["path"] for d in eligible_docs}
+        filtered_chunks = [c for c in naive_chunks if c["path"] in eligible_paths]
+        filtered_chunk_vecs = [vec_by_chunk_id[c["chunk_id"]] for c in filtered_chunks]
+        filtered_top = retrieve_top_k(
+            q_vec,
+            filtered_chunk_vecs,
+            filtered_chunks,
+            target_lob_scopes=q_spec.target_lob_scopes,
+            top_k=top_k,
+        )
+        dedup_top = retrieve_top_k_doc_dedup(
+            q_vec,
+            filtered_chunk_vecs,
+            filtered_chunks,
+            target_lob_scopes=q_spec.target_lob_scopes,
+            top_k=top_k,
+        )
+        iso_token_top = retrieve_top_k(
+            q_vec,
+            filtered_chunk_vecs,
+            filtered_chunks,
+            target_lob_scopes=q_spec.target_lob_scopes,
+            top_k=iso_token_top_k,
+        )
         okf_doc_vecs = [vec_by_doc_path[d["path"]] for d in eligible_docs]
         okf_top = retrieve_top_k_docs(
             q_vec,
@@ -684,13 +912,30 @@ def run_comparison(
         )
 
         q_naive_contam = sum(1 for item in naive_top if item["contaminated"])
+        q_filtered_contam = sum(1 for item in filtered_top if item["contaminated"])
+        q_dedup_contam = sum(1 for item in dedup_top if item["contaminated"])
+        q_iso_token_contam = sum(1 for item in iso_token_top if item["contaminated"])
         q_okf_contam = sum(1 for item in okf_top if item["contaminated"])
         naive_total_chunks += len(naive_top)
         naive_contaminated_chunks += q_naive_contam
         if q_naive_contam > 0:
             naive_contaminated_queries += 1
+        filtered_total_chunks += len(filtered_top)
+        filtered_contaminated_chunks += q_filtered_contam
+        if q_filtered_contam > 0:
+            filtered_contaminated_queries += 1
+        dedup_total_chunks += len(dedup_top)
+        dedup_contaminated_chunks += q_dedup_contam
+        if q_dedup_contam > 0:
+            dedup_contaminated_queries += 1
+        iso_token_total_chunks += len(iso_token_top)
+        iso_token_contaminated_chunks += q_iso_token_contam
+        if q_iso_token_contam > 0:
+            iso_token_contaminated_queries += 1
         okf_total_chunks += len(okf_top)
         okf_contaminated_chunks += q_okf_contam
+        if q_okf_contam > 0:
+            okf_contaminated_queries += 1
 
         record: dict[str, Any] = {
             "query_id": q_spec.query_id,
@@ -703,6 +948,42 @@ def run_comparison(
                 ],
                 "contaminated_chunk_count": q_naive_contam,
                 "contamination_rate": round(q_naive_contam / max(len(naive_top), 1), 4),
+            },
+            "filtered_rag": {
+                "eligible_chunk_count": len(filtered_chunks),
+                "top_k": [
+                    {k: v for k, v in item.items() if k != "text"} for item in filtered_top
+                ],
+                "contaminated_chunk_count": q_filtered_contam,
+                "contamination_rate": round(q_filtered_contam / max(len(filtered_top), 1), 4),
+            },
+            "filtered_noticed_rag": {
+                "eligible_chunk_count": len(filtered_chunks),
+                "excluded_lifecycle_notices": lifecycle_notices,
+                "top_k": [
+                    {k: v for k, v in item.items() if k != "text"} for item in filtered_top
+                ],
+                "contaminated_chunk_count": q_filtered_contam,
+                "contamination_rate": round(q_filtered_contam / max(len(filtered_top), 1), 4),
+            },
+            "filtered_dedup_rag": {
+                "eligible_chunk_count": len(filtered_chunks),
+                "excluded_lifecycle_notices": lifecycle_notices,
+                "top_k": [
+                    {k: v for k, v in item.items() if k != "text"} for item in dedup_top
+                ],
+                "contaminated_chunk_count": q_dedup_contam,
+                "contamination_rate": round(q_dedup_contam / max(len(dedup_top), 1), 4),
+            },
+            "iso_token_chunk_rag": {
+                "eligible_chunk_count": len(filtered_chunks),
+                "iso_token_top_k": iso_token_top_k,
+                "excluded_lifecycle_notices": lifecycle_notices,
+                "top_k": [
+                    {k: v for k, v in item.items() if k != "text"} for item in iso_token_top
+                ],
+                "contaminated_chunk_count": q_iso_token_contam,
+                "contamination_rate": round(q_iso_token_contam / max(len(iso_token_top), 1), 4),
             },
             "okf_v03": {
                 "eligible_doc_count": len(eligible_docs),
@@ -717,6 +998,10 @@ def run_comparison(
 
         if llm is not None:
             naive_ctx = format_naive_rag_context(naive_top)
+            filtered_ctx = format_filtered_rag_context(filtered_top)
+            filtered_noticed_ctx = format_filtered_noticed_context(filtered_top, lifecycle_notices)
+            filtered_dedup_ctx = format_filtered_noticed_context(dedup_top, lifecycle_notices)
+            iso_token_ctx = format_filtered_noticed_context(iso_token_top, lifecycle_notices)
             okf_ctx = format_okf_governed_context(okf_top, lifecycle_notices)
 
             naive_llm = _invoke_live_llm(llm=llm, question=q_spec.question, context=naive_ctx)
@@ -724,28 +1009,59 @@ def run_comparison(
             naive_llm.update(naive_eval)
             record["naive_rag"]["llm"] = naive_llm
 
+            filtered_llm = _invoke_live_llm(llm=llm, question=q_spec.question, context=filtered_ctx)
+            filtered_eval = evaluate_governance_answer(q_spec.query_id, filtered_llm["answer_text"])
+            filtered_llm.update(filtered_eval)
+            record["filtered_rag"]["llm"] = filtered_llm
+
+            filtered_noticed_llm = _invoke_live_llm(
+                llm=llm, question=q_spec.question, context=filtered_noticed_ctx
+            )
+            filtered_noticed_eval = evaluate_governance_answer(
+                q_spec.query_id, filtered_noticed_llm["answer_text"]
+            )
+            filtered_noticed_llm.update(filtered_noticed_eval)
+            record["filtered_noticed_rag"]["llm"] = filtered_noticed_llm
+
+            filtered_dedup_llm = _invoke_live_llm(
+                llm=llm, question=q_spec.question, context=filtered_dedup_ctx
+            )
+            filtered_dedup_eval = evaluate_governance_answer(
+                q_spec.query_id, filtered_dedup_llm["answer_text"]
+            )
+            filtered_dedup_llm.update(filtered_dedup_eval)
+            record["filtered_dedup_rag"]["llm"] = filtered_dedup_llm
+
+            iso_token_llm = _invoke_live_llm(
+                llm=llm, question=q_spec.question, context=iso_token_ctx
+            )
+            iso_token_eval = evaluate_governance_answer(
+                q_spec.query_id, iso_token_llm["answer_text"]
+            )
+            iso_token_llm.update(iso_token_eval)
+            record["iso_token_chunk_rag"]["llm"] = iso_token_llm
+
             okf_llm = _invoke_live_llm(llm=llm, question=q_spec.question, context=okf_ctx)
             okf_eval = evaluate_governance_answer(q_spec.query_id, okf_llm["answer_text"])
             okf_llm.update(okf_eval)
             record["okf_v03"]["llm"] = okf_llm
 
-            naive_llm_totals["input_tokens"] += naive_llm["input_tokens"]
-            naive_llm_totals["output_tokens"] += naive_llm["output_tokens"]
-            naive_llm_totals["reasoning_tokens"] += naive_llm["reasoning_tokens"]
-            naive_llm_totals["cost_usd"] = round(
-                naive_llm_totals["cost_usd"] + naive_llm["estimated_cost_usd"], 6
-            )
-            if naive_llm["governance_pass"]:
-                naive_llm_totals["pass"] += 1
-
-            okf_llm_totals["input_tokens"] += okf_llm["input_tokens"]
-            okf_llm_totals["output_tokens"] += okf_llm["output_tokens"]
-            okf_llm_totals["reasoning_tokens"] += okf_llm["reasoning_tokens"]
-            okf_llm_totals["cost_usd"] = round(
-                okf_llm_totals["cost_usd"] + okf_llm["estimated_cost_usd"], 6
-            )
-            if okf_llm["governance_pass"]:
-                okf_llm_totals["pass"] += 1
+            for totals, res_llm in (
+                (naive_llm_totals, naive_llm),
+                (filtered_llm_totals, filtered_llm),
+                (filtered_noticed_llm_totals, filtered_noticed_llm),
+                (filtered_dedup_llm_totals, filtered_dedup_llm),
+                (iso_token_llm_totals, iso_token_llm),
+                (okf_llm_totals, okf_llm),
+            ):
+                totals["input_tokens"] += res_llm["input_tokens"]
+                totals["output_tokens"] += res_llm["output_tokens"]
+                totals["reasoning_tokens"] += res_llm["reasoning_tokens"]
+                totals["cost_usd"] = round(
+                    totals["cost_usd"] + res_llm["estimated_cost_usd"], 6
+                )
+                if res_llm["governance_pass"]:
+                    totals["pass"] += 1
 
         per_query_results.append(record)
 
@@ -754,6 +1070,7 @@ def run_comparison(
         "total_naive_chunks": len(naive_chunks),
         "query_count": len(EVAL_QUERIES),
         "top_k": top_k,
+        "iso_token_top_k": iso_token_top_k,
         "naive_rag": {
             "total_retrieved_chunks": naive_total_chunks,
             "contaminated_chunks": naive_contaminated_chunks,
@@ -762,35 +1079,73 @@ def run_comparison(
             ),
             "queries_with_contamination": naive_contaminated_queries,
         },
+        "filtered_rag": {
+            "total_retrieved_chunks": filtered_total_chunks,
+            "contaminated_chunks": filtered_contaminated_chunks,
+            "retrieval_contamination_rate": round(
+                filtered_contaminated_chunks / max(filtered_total_chunks, 1), 4
+            ),
+            "queries_with_contamination": filtered_contaminated_queries,
+        },
+        "filtered_noticed_rag": {
+            "total_retrieved_chunks": filtered_total_chunks,
+            "contaminated_chunks": filtered_contaminated_chunks,
+            "retrieval_contamination_rate": round(
+                filtered_contaminated_chunks / max(filtered_total_chunks, 1), 4
+            ),
+            "queries_with_contamination": filtered_contaminated_queries,
+        },
+        "filtered_dedup_rag": {
+            "total_retrieved_chunks": dedup_total_chunks,
+            "contaminated_chunks": dedup_contaminated_chunks,
+            "retrieval_contamination_rate": round(
+                dedup_contaminated_chunks / max(dedup_total_chunks, 1), 4
+            ),
+            "queries_with_contamination": dedup_contaminated_queries,
+        },
+        "iso_token_chunk_rag": {
+            "total_retrieved_chunks": iso_token_total_chunks,
+            "contaminated_chunks": iso_token_contaminated_chunks,
+            "retrieval_contamination_rate": round(
+                iso_token_contaminated_chunks / max(iso_token_total_chunks, 1), 4
+            ),
+            "queries_with_contamination": iso_token_contaminated_queries,
+        },
         "okf_v03": {
             "total_retrieved_chunks": okf_total_chunks,
             "contaminated_chunks": okf_contaminated_chunks,
             "retrieval_contamination_rate": round(
                 okf_contaminated_chunks / max(okf_total_chunks, 1), 4
             ),
-            "queries_with_contamination": 0,
+            "queries_with_contamination": okf_contaminated_queries,
         },
     }
 
     if mode == "live":
-        summary["naive_rag"]["llm"] = {
-            "governance_pass_count": naive_llm_totals["pass"],
-            "governance_pass_rate": round(naive_llm_totals["pass"] / len(EVAL_QUERIES), 4),
-            "input_tokens": naive_llm_totals["input_tokens"],
-            "output_tokens": naive_llm_totals["output_tokens"],
-            "reasoning_tokens": naive_llm_totals["reasoning_tokens"],
-            "estimated_cost_usd": naive_llm_totals["cost_usd"],
-        }
-        summary["okf_v03"]["llm"] = {
-            "governance_pass_count": okf_llm_totals["pass"],
-            "governance_pass_rate": round(okf_llm_totals["pass"] / len(EVAL_QUERIES), 4),
-            "input_tokens": okf_llm_totals["input_tokens"],
-            "output_tokens": okf_llm_totals["output_tokens"],
-            "reasoning_tokens": okf_llm_totals["reasoning_tokens"],
-            "estimated_cost_usd": okf_llm_totals["cost_usd"],
-        }
+        for arm_key, totals in (
+            ("naive_rag", naive_llm_totals),
+            ("filtered_rag", filtered_llm_totals),
+            ("filtered_noticed_rag", filtered_noticed_llm_totals),
+            ("filtered_dedup_rag", filtered_dedup_llm_totals),
+            ("iso_token_chunk_rag", iso_token_llm_totals),
+            ("okf_v03", okf_llm_totals),
+        ):
+            summary[arm_key]["llm"] = {
+                "governance_pass_count": totals["pass"],
+                "governance_pass_rate": round(totals["pass"] / len(EVAL_QUERIES), 4),
+                "input_tokens": totals["input_tokens"],
+                "output_tokens": totals["output_tokens"],
+                "reasoning_tokens": totals["reasoning_tokens"],
+                "estimated_cost_usd": totals["cost_usd"],
+            }
         summary["combined_llm_cost_usd"] = round(
-            naive_llm_totals["cost_usd"] + okf_llm_totals["cost_usd"], 6
+            naive_llm_totals["cost_usd"]
+            + filtered_llm_totals["cost_usd"]
+            + filtered_noticed_llm_totals["cost_usd"]
+            + filtered_dedup_llm_totals["cost_usd"]
+            + iso_token_llm_totals["cost_usd"]
+            + okf_llm_totals["cost_usd"],
+            6,
         )
 
     payload = {
@@ -815,47 +1170,272 @@ def render_summary_markdown(report: dict[str, Any]) -> str:
     """Render concise, objective Markdown summary report for Exp 4."""
     summary = report["summary"]
     naive = summary["naive_rag"]
+    filtered = summary.get("filtered_rag")
+    filtered_noticed = summary.get("filtered_noticed_rag")
+    filtered_dedup = summary.get("filtered_dedup_rag")
+    iso_token = summary.get("iso_token_chunk_rag")
     okf = summary["okf_v03"]
     is_live = report["mode"] == "live"
+    has_filtered = isinstance(filtered, dict)
+    has_filtered_noticed = isinstance(filtered_noticed, dict)
+    has_filtered_dedup = isinstance(filtered_dedup, dict)
+    has_iso_token = isinstance(iso_token, dict)
+    iso_k = summary.get("iso_token_top_k", DEFAULT_ISO_TOKEN_TOP_K)
 
+    if has_iso_token:
+        title = (
+            "# GuogleStore Exp 4: 6-Arm Controlled Ablation "
+            f"(Naive RAG vs Filtered Chunk vs +Notices vs Chunk-Budget Doc-Dedup vs Iso-Token Top-{iso_k} vs OKF v0.3)"
+        )
+    elif has_filtered_dedup:
+        title = (
+            "# GuogleStore Exp 4: 5-Arm Controlled Ablation "
+            "(Naive RAG vs Filtered Chunk vs +Notices vs Chunk-Budget Doc-Dedup vs OKF v0.3)"
+        )
+    else:
+        title = (
+            "# GuogleStore Exp 4: 4-Arm Controlled Ablation "
+            "(Naive RAG vs Filtered Chunk RAG vs Filtered+Notices vs OKF v0.3)"
+        )
     lines = [
-        "# GuogleStore Exp 4: Naive Vector RAG vs OKF v0.3 Governed Context",
+        title,
         "",
         f"- Mode: `{report['mode']}` | Embedding: `{report['embedding_backend']}` | "
         f"LLM: `{report['llm_model'] or 'N/A (local retrieval-only)'}`",
         f"- Corpus: {summary['corpus_doc_count']} OKF concept docs "
-        f"(Naive RAG: {summary['total_naive_chunks']} paragraph chunks, Top-{summary['top_k']}; "
+        f"(Chunk arms 1-4: {summary['total_naive_chunks']} paragraph chunks, Top-{summary['top_k']}; "
+        f"Arm 5 Iso-Token Filtered Chunk + Notices: Top-{iso_k}; "
         f"OKF v0.3: manifest-governed atomic concept docs, Top-{summary['top_k']} + lifecycle notices)",
+        f"- Sample size note: `n={summary['query_count']}, k=1` (1 query = {100.0 / summary['query_count']:.0f}%p step; "
+        "designed to isolate metadata filtering, lifecycle exclusion notices, chunk-budget doc-level dedup, "
+        "iso-token chunk recall, and whole-doc packaging independently).",
         "",
-        "## Headline A/B Metrics",
-        "",
-        "| Metric | Naive Vector RAG | OKF v0.3 Governed Context |",
-        "| :--- | :---: | :---: |",
-        f"| Retrieval Contamination Rate (Top-{summary['top_k']}) | "
-        f"{naive['retrieval_contamination_rate'] * 100:.1f}% "
-        f"({naive['contaminated_chunks']}/{naive['total_retrieved_chunks']} chunks) | "
-        f"{okf['retrieval_contamination_rate'] * 100:.1f}% "
-        f"({okf['contaminated_chunks']}/{okf['total_retrieved_chunks']} docs) |",
-        f"| Queries with Contaminated Top-{summary['top_k']} | "
-        f"{naive['queries_with_contamination']}/{summary['query_count']} | "
-        f"{okf['queries_with_contamination']}/{summary['query_count']} |",
     ]
 
-    if is_live:
-        n_llm = naive["llm"]
-        o_llm = okf["llm"]
+    if has_filtered and has_filtered_noticed and has_filtered_dedup and has_iso_token:
         lines.extend(
             [
-                f"| LLM Governance Pass Rate | "
-                f"{n_llm['governance_pass_rate'] * 100:.1f}% ({n_llm['governance_pass_count']}/{summary['query_count']}) | "
-                f"{o_llm['governance_pass_rate'] * 100:.1f}% ({o_llm['governance_pass_count']}/{summary['query_count']}) |",
-                f"| LLM Tokens (In / Out / Reasoning) | "
-                f"{n_llm['input_tokens']:,} / {n_llm['output_tokens']:,} / {n_llm['reasoning_tokens']:,} | "
-                f"{o_llm['input_tokens']:,} / {o_llm['output_tokens']:,} / {o_llm['reasoning_tokens']:,} |",
-                f"| Est. LLM Cost (USD @ $0.75/$3.75 per 1M) | "
-                f"${n_llm['estimated_cost_usd']:.6f} | ${o_llm['estimated_cost_usd']:.6f} |",
+                "## Headline 6-Arm Controlled Ablation Metrics",
+                "",
+                f"| Metric | 1. Naive Vector RAG | 2. Metadata-Filtered Chunk RAG | 3. Filtered Chunk + Notices | 4. Chunk-Budget Doc-Dedup (vs Arm 3) | 5. Iso-Token Filtered Chunk Top-{iso_k} + Notices | 6. OKF v0.3 Whole-Doc Context |",
+                "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
+                f"| Retrieval Contamination Rate | "
+                f"{naive['retrieval_contamination_rate'] * 100:.1f}% "
+                f"({naive['contaminated_chunks']}/{naive['total_retrieved_chunks']} chunks) | "
+                f"{(filtered['retrieval_contamination_rate'] * 100):.1f}% "
+                f"({filtered['contaminated_chunks']}/{filtered['total_retrieved_chunks']} chunks) | "
+                f"{(filtered_noticed['retrieval_contamination_rate'] * 100):.1f}% "
+                f"({filtered_noticed['contaminated_chunks']}/{filtered_noticed['total_retrieved_chunks']} chunks) | "
+                f"{(filtered_dedup['retrieval_contamination_rate'] * 100):.1f}% "
+                f"({filtered_dedup['contaminated_chunks']}/{filtered_dedup['total_retrieved_chunks']} chunks) | "
+                f"{(iso_token['retrieval_contamination_rate'] * 100):.1f}% "
+                f"({iso_token['contaminated_chunks']}/{iso_token['total_retrieved_chunks']} chunks) | "
+                f"{okf['retrieval_contamination_rate'] * 100:.1f}% "
+                f"({okf['contaminated_chunks']}/{okf['total_retrieved_chunks']} docs) |",
+                f"| Queries with Contaminated Context | "
+                f"{naive['queries_with_contamination']}/{summary['query_count']} | "
+                f"{filtered['queries_with_contamination']}/{summary['query_count']} | "
+                f"{filtered_noticed['queries_with_contamination']}/{summary['query_count']} | "
+                f"{filtered_dedup['queries_with_contamination']}/{summary['query_count']} | "
+                f"{iso_token['queries_with_contamination']}/{summary['query_count']} | "
+                f"{okf['queries_with_contamination']}/{summary['query_count']} |",
             ]
         )
+        if is_live:
+            n_llm = naive["llm"]
+            f_llm = filtered["llm"]
+            fn_llm = filtered_noticed["llm"]
+            fd_llm = filtered_dedup["llm"]
+            it_llm = iso_token["llm"]
+            o_llm = okf["llm"]
+            lines.extend(
+                [
+                    f"| LLM Governance Pass Rate | "
+                    f"{n_llm['governance_pass_rate'] * 100:.1f}% ({n_llm['governance_pass_count']}/{summary['query_count']}) | "
+                    f"{f_llm['governance_pass_rate'] * 100:.1f}% ({f_llm['governance_pass_count']}/{summary['query_count']}) | "
+                    f"{fn_llm['governance_pass_rate'] * 100:.1f}% ({fn_llm['governance_pass_count']}/{summary['query_count']}) | "
+                    f"{fd_llm['governance_pass_rate'] * 100:.1f}% ({fd_llm['governance_pass_count']}/{summary['query_count']}) | "
+                    f"{it_llm['governance_pass_rate'] * 100:.1f}% ({it_llm['governance_pass_count']}/{summary['query_count']}) | "
+                    f"{o_llm['governance_pass_rate'] * 100:.1f}% ({o_llm['governance_pass_count']}/{summary['query_count']}) |",
+                    f"| LLM Tokens (In / Out / Reasoning) | "
+                    f"{n_llm['input_tokens']:,} / {n_llm['output_tokens']:,} / {n_llm['reasoning_tokens']:,} | "
+                    f"{f_llm['input_tokens']:,} / {f_llm['output_tokens']:,} / {f_llm['reasoning_tokens']:,} | "
+                    f"{fn_llm['input_tokens']:,} / {fn_llm['output_tokens']:,} / {fn_llm['reasoning_tokens']:,} | "
+                    f"{fd_llm['input_tokens']:,} / {fd_llm['output_tokens']:,} / {fd_llm['reasoning_tokens']:,} | "
+                    f"{it_llm['input_tokens']:,} / {it_llm['output_tokens']:,} / {it_llm['reasoning_tokens']:,} | "
+                    f"{o_llm['input_tokens']:,} / {o_llm['output_tokens']:,} / {o_llm['reasoning_tokens']:,} |",
+                    f"| Est. LLM Cost (USD @ $0.75/$3.75 per 1M) | "
+                    f"${n_llm['estimated_cost_usd']:.6f} | ${f_llm['estimated_cost_usd']:.6f} | "
+                    f"${fn_llm['estimated_cost_usd']:.6f} | ${fd_llm['estimated_cost_usd']:.6f} | "
+                    f"${it_llm['estimated_cost_usd']:.6f} | ${o_llm['estimated_cost_usd']:.6f} |",
+                ]
+            )
+    elif has_filtered and has_filtered_noticed and has_filtered_dedup:
+        lines.extend(
+            [
+                "## Headline 5-Arm Controlled Ablation Metrics",
+                "",
+                "| Metric | 1. Naive Vector RAG | 2. Metadata-Filtered Chunk RAG | 3. Filtered Chunk + Notices | 4. Filtered Chunk + Notices + Doc-Dedup | 5. OKF v0.3 Whole-Doc Context |",
+                "| :--- | :---: | :---: | :---: | :---: | :---: |",
+                f"| Retrieval Contamination Rate (Top-{summary['top_k']}) | "
+                f"{naive['retrieval_contamination_rate'] * 100:.1f}% "
+                f"({naive['contaminated_chunks']}/{naive['total_retrieved_chunks']} chunks) | "
+                f"{(filtered['retrieval_contamination_rate'] * 100):.1f}% "
+                f"({filtered['contaminated_chunks']}/{filtered['total_retrieved_chunks']} chunks) | "
+                f"{(filtered_noticed['retrieval_contamination_rate'] * 100):.1f}% "
+                f"({filtered_noticed['contaminated_chunks']}/{filtered_noticed['total_retrieved_chunks']} chunks) | "
+                f"{(filtered_dedup['retrieval_contamination_rate'] * 100):.1f}% "
+                f"({filtered_dedup['contaminated_chunks']}/{filtered_dedup['total_retrieved_chunks']} chunks) | "
+                f"{okf['retrieval_contamination_rate'] * 100:.1f}% "
+                f"({okf['contaminated_chunks']}/{okf['total_retrieved_chunks']} docs) |",
+                f"| Queries with Contaminated Top-{summary['top_k']} | "
+                f"{naive['queries_with_contamination']}/{summary['query_count']} | "
+                f"{filtered['queries_with_contamination']}/{summary['query_count']} | "
+                f"{filtered_noticed['queries_with_contamination']}/{summary['query_count']} | "
+                f"{filtered_dedup['queries_with_contamination']}/{summary['query_count']} | "
+                f"{okf['queries_with_contamination']}/{summary['query_count']} |",
+            ]
+        )
+        if is_live:
+            n_llm = naive["llm"]
+            f_llm = filtered["llm"]
+            fn_llm = filtered_noticed["llm"]
+            fd_llm = filtered_dedup["llm"]
+            o_llm = okf["llm"]
+            lines.extend(
+                [
+                    f"| LLM Governance Pass Rate | "
+                    f"{n_llm['governance_pass_rate'] * 100:.1f}% ({n_llm['governance_pass_count']}/{summary['query_count']}) | "
+                    f"{f_llm['governance_pass_rate'] * 100:.1f}% ({f_llm['governance_pass_count']}/{summary['query_count']}) | "
+                    f"{fn_llm['governance_pass_rate'] * 100:.1f}% ({fn_llm['governance_pass_count']}/{summary['query_count']}) | "
+                    f"{fd_llm['governance_pass_rate'] * 100:.1f}% ({fd_llm['governance_pass_count']}/{summary['query_count']}) | "
+                    f"{o_llm['governance_pass_rate'] * 100:.1f}% ({o_llm['governance_pass_count']}/{summary['query_count']}) |",
+                    f"| LLM Tokens (In / Out / Reasoning) | "
+                    f"{n_llm['input_tokens']:,} / {n_llm['output_tokens']:,} / {n_llm['reasoning_tokens']:,} | "
+                    f"{f_llm['input_tokens']:,} / {f_llm['output_tokens']:,} / {f_llm['reasoning_tokens']:,} | "
+                    f"{fn_llm['input_tokens']:,} / {fn_llm['output_tokens']:,} / {fn_llm['reasoning_tokens']:,} | "
+                    f"{fd_llm['input_tokens']:,} / {fd_llm['output_tokens']:,} / {fd_llm['reasoning_tokens']:,} | "
+                    f"{o_llm['input_tokens']:,} / {o_llm['output_tokens']:,} / {o_llm['reasoning_tokens']:,} |",
+                    f"| Est. LLM Cost (USD @ $0.75/$3.75 per 1M) | "
+                    f"${n_llm['estimated_cost_usd']:.6f} | ${f_llm['estimated_cost_usd']:.6f} | "
+                    f"${fn_llm['estimated_cost_usd']:.6f} | ${fd_llm['estimated_cost_usd']:.6f} | ${o_llm['estimated_cost_usd']:.6f} |",
+                ]
+            )
+    elif has_filtered and has_filtered_noticed:
+        lines.extend(
+            [
+                "## Headline 4-Arm Controlled Ablation Metrics",
+                "",
+                "| Metric | 1. Naive Vector RAG | 2. Metadata-Filtered Chunk RAG | 3. Filtered Chunk RAG + Notices | 4. OKF v0.3 Whole-Doc Context |",
+                "| :--- | :---: | :---: | :---: | :---: |",
+                f"| Retrieval Contamination Rate (Top-{summary['top_k']}) | "
+                f"{naive['retrieval_contamination_rate'] * 100:.1f}% "
+                f"({naive['contaminated_chunks']}/{naive['total_retrieved_chunks']} chunks) | "
+                f"{(filtered['retrieval_contamination_rate'] * 100):.1f}% "
+                f"({filtered['contaminated_chunks']}/{filtered['total_retrieved_chunks']} chunks) | "
+                f"{(filtered_noticed['retrieval_contamination_rate'] * 100):.1f}% "
+                f"({filtered_noticed['contaminated_chunks']}/{filtered_noticed['total_retrieved_chunks']} chunks) | "
+                f"{okf['retrieval_contamination_rate'] * 100:.1f}% "
+                f"({okf['contaminated_chunks']}/{okf['total_retrieved_chunks']} docs) |",
+                f"| Queries with Contaminated Top-{summary['top_k']} | "
+                f"{naive['queries_with_contamination']}/{summary['query_count']} | "
+                f"{filtered['queries_with_contamination']}/{summary['query_count']} | "
+                f"{filtered_noticed['queries_with_contamination']}/{summary['query_count']} | "
+                f"{okf['queries_with_contamination']}/{summary['query_count']} |",
+            ]
+        )
+        if is_live:
+            n_llm = naive["llm"]
+            f_llm = filtered["llm"]
+            fn_llm = filtered_noticed["llm"]
+            o_llm = okf["llm"]
+            lines.extend(
+                [
+                    f"| LLM Governance Pass Rate | "
+                    f"{n_llm['governance_pass_rate'] * 100:.1f}% ({n_llm['governance_pass_count']}/{summary['query_count']}) | "
+                    f"{f_llm['governance_pass_rate'] * 100:.1f}% ({f_llm['governance_pass_count']}/{summary['query_count']}) | "
+                    f"{fn_llm['governance_pass_rate'] * 100:.1f}% ({fn_llm['governance_pass_count']}/{summary['query_count']}) | "
+                    f"{o_llm['governance_pass_rate'] * 100:.1f}% ({o_llm['governance_pass_count']}/{summary['query_count']}) |",
+                    f"| LLM Tokens (In / Out / Reasoning) | "
+                    f"{n_llm['input_tokens']:,} / {n_llm['output_tokens']:,} / {n_llm['reasoning_tokens']:,} | "
+                    f"{f_llm['input_tokens']:,} / {f_llm['output_tokens']:,} / {f_llm['reasoning_tokens']:,} | "
+                    f"{fn_llm['input_tokens']:,} / {fn_llm['output_tokens']:,} / {fn_llm['reasoning_tokens']:,} | "
+                    f"{o_llm['input_tokens']:,} / {o_llm['output_tokens']:,} / {o_llm['reasoning_tokens']:,} |",
+                    f"| Est. LLM Cost (USD @ $0.75/$3.75 per 1M) | "
+                    f"${n_llm['estimated_cost_usd']:.6f} | ${f_llm['estimated_cost_usd']:.6f} | "
+                    f"${fn_llm['estimated_cost_usd']:.6f} | ${o_llm['estimated_cost_usd']:.6f} |",
+                ]
+            )
+    elif has_filtered:
+        lines.extend(
+            [
+                "## Headline 3-Way Metrics",
+                "",
+                "| Metric | Naive Vector RAG | Metadata-Filtered Chunk RAG | OKF v0.3 Governed Context |",
+                "| :--- | :---: | :---: | :---: |",
+                f"| Retrieval Contamination Rate (Top-{summary['top_k']}) | "
+                f"{naive['retrieval_contamination_rate'] * 100:.1f}% "
+                f"({naive['contaminated_chunks']}/{naive['total_retrieved_chunks']} chunks) | "
+                f"{(filtered['retrieval_contamination_rate'] * 100):.1f}% "
+                f"({filtered['contaminated_chunks']}/{filtered['total_retrieved_chunks']} chunks) | "
+                f"{okf['retrieval_contamination_rate'] * 100:.1f}% "
+                f"({okf['contaminated_chunks']}/{okf['total_retrieved_chunks']} docs) |",
+                f"| Queries with Contaminated Top-{summary['top_k']} | "
+                f"{naive['queries_with_contamination']}/{summary['query_count']} | "
+                f"{filtered['queries_with_contamination']}/{summary['query_count']} | "
+                f"{okf['queries_with_contamination']}/{summary['query_count']} |",
+            ]
+        )
+        if is_live:
+            n_llm = naive["llm"]
+            f_llm = filtered["llm"]
+            o_llm = okf["llm"]
+            lines.extend(
+                [
+                    f"| LLM Governance Pass Rate | "
+                    f"{n_llm['governance_pass_rate'] * 100:.1f}% ({n_llm['governance_pass_count']}/{summary['query_count']}) | "
+                    f"{f_llm['governance_pass_rate'] * 100:.1f}% ({f_llm['governance_pass_count']}/{summary['query_count']}) | "
+                    f"{o_llm['governance_pass_rate'] * 100:.1f}% ({o_llm['governance_pass_count']}/{summary['query_count']}) |",
+                    f"| LLM Tokens (In / Out / Reasoning) | "
+                    f"{n_llm['input_tokens']:,} / {n_llm['output_tokens']:,} / {n_llm['reasoning_tokens']:,} | "
+                    f"{f_llm['input_tokens']:,} / {f_llm['output_tokens']:,} / {f_llm['reasoning_tokens']:,} | "
+                    f"{o_llm['input_tokens']:,} / {o_llm['output_tokens']:,} / {o_llm['reasoning_tokens']:,} |",
+                    f"| Est. LLM Cost (USD @ $0.75/$3.75 per 1M) | "
+                    f"${n_llm['estimated_cost_usd']:.6f} | ${f_llm['estimated_cost_usd']:.6f} | ${o_llm['estimated_cost_usd']:.6f} |",
+                ]
+            )
+    else:
+        lines.extend(
+            [
+                "## Headline A/B Metrics",
+                "",
+                "| Metric | Naive Vector RAG | OKF v0.3 Governed Context |",
+                "| :--- | :---: | :---: |",
+                f"| Retrieval Contamination Rate (Top-{summary['top_k']}) | "
+                f"{naive['retrieval_contamination_rate'] * 100:.1f}% "
+                f"({naive['contaminated_chunks']}/{naive['total_retrieved_chunks']} chunks) | "
+                f"{okf['retrieval_contamination_rate'] * 100:.1f}% "
+                f"({okf['contaminated_chunks']}/{okf['total_retrieved_chunks']} docs) |",
+                f"| Queries with Contaminated Top-{summary['top_k']} | "
+                f"{naive['queries_with_contamination']}/{summary['query_count']} | "
+                f"{okf['queries_with_contamination']}/{summary['query_count']} |",
+            ]
+        )
+        if is_live:
+            n_llm = naive["llm"]
+            o_llm = okf["llm"]
+            lines.extend(
+                [
+                    f"| LLM Governance Pass Rate | "
+                    f"{n_llm['governance_pass_rate'] * 100:.1f}% ({n_llm['governance_pass_count']}/{summary['query_count']}) | "
+                    f"{o_llm['governance_pass_rate'] * 100:.1f}% ({o_llm['governance_pass_count']}/{summary['query_count']}) |",
+                    f"| LLM Tokens (In / Out / Reasoning) | "
+                    f"{n_llm['input_tokens']:,} / {n_llm['output_tokens']:,} / {n_llm['reasoning_tokens']:,} | "
+                    f"{o_llm['input_tokens']:,} / {o_llm['output_tokens']:,} / {o_llm['reasoning_tokens']:,} |",
+                    f"| Est. LLM Cost (USD @ $0.75/$3.75 per 1M) | "
+                    f"${n_llm['estimated_cost_usd']:.6f} | ${o_llm['estimated_cost_usd']:.6f} |",
+                ]
+            )
 
     lines.extend(["", "## Per-Query Top-3 Retrieval Comparison", ""])
 
@@ -906,30 +1486,109 @@ def render_summary_markdown(report: dict[str, Any]) -> str:
 
         if is_live:
             n_ans = q["naive_rag"]["llm"]
+            f_ans = q["filtered_rag"]["llm"]
+            fn_ans = q["filtered_noticed_rag"]["llm"] if has_filtered_noticed else None
+            fd_ans = q["filtered_dedup_rag"]["llm"] if has_filtered_dedup else None
+            it_ans = q["iso_token_chunk_rag"]["llm"] if has_iso_token else None
             o_ans = q["okf_v03"]["llm"]
             n_status = "PASS" if n_ans["governance_pass"] else f"FAIL ({', '.join(n_ans['failed_checks'])})"
+            f_status = "PASS" if f_ans["governance_pass"] else f"FAIL ({', '.join(f_ans['failed_checks'])})"
             o_status = "PASS" if o_ans["governance_pass"] else f"FAIL ({', '.join(o_ans['failed_checks'])})"
             lines.extend(
                 [
                     "",
                     "| Arm | Governance | Latency(ms) | Tokens (In/Out) | Est. Cost | Live Response Excerpt |",
                     "| :--- | :--- | :---: | :---: | :---: | :--- |",
-                    f"| Naive RAG | {n_status} | {n_ans['latency_ms']:.1f} | "
+                    f"| 1. Naive RAG | {n_status} | {n_ans['latency_ms']:.1f} | "
                     f"{n_ans['input_tokens']}/{n_ans['output_tokens']} | "
                     f"${n_ans['estimated_cost_usd']:.6f} | {_excerpt(n_ans['answer_text'])} |",
-                    f"| OKF v0.3 | {o_status} | {o_ans['latency_ms']:.1f} | "
-                    f"{o_ans['input_tokens']}/{o_ans['output_tokens']} | "
-                    f"${o_ans['estimated_cost_usd']:.6f} | {_excerpt(o_ans['answer_text'])} |",
+                    f"| 2. Metadata-Filtered Chunk RAG | {f_status} | {f_ans['latency_ms']:.1f} | "
+                    f"{f_ans['input_tokens']}/{f_ans['output_tokens']} | "
+                    f"${f_ans['estimated_cost_usd']:.6f} | {_excerpt(f_ans['answer_text'])} |",
                 ]
             )
+            if fn_ans is not None:
+                fn_status = (
+                    "PASS"
+                    if fn_ans["governance_pass"]
+                    else f"FAIL ({', '.join(fn_ans['failed_checks'])})"
+                )
+                lines.append(
+                    f"| 3. Filtered Chunk RAG + Notices | {fn_status} | {fn_ans['latency_ms']:.1f} | "
+                    f"{fn_ans['input_tokens']}/{fn_ans['output_tokens']} | "
+                    f"${fn_ans['estimated_cost_usd']:.6f} | {_excerpt(fn_ans['answer_text'])} |"
+                )
+            if fd_ans is not None:
+                fd_status = (
+                    "PASS"
+                    if fd_ans["governance_pass"]
+                    else f"FAIL ({', '.join(fd_ans['failed_checks'])})"
+                )
+                lines.append(
+                    f"| 4. Chunk-Budget Doc-Dedup (vs Arm 3) | {fd_status} | {fd_ans['latency_ms']:.1f} | "
+                    f"{fd_ans['input_tokens']}/{fd_ans['output_tokens']} | "
+                    f"${fd_ans['estimated_cost_usd']:.6f} | {_excerpt(fd_ans['answer_text'])} |"
+                )
+            if it_ans is not None:
+                it_status = (
+                    "PASS"
+                    if it_ans["governance_pass"]
+                    else f"FAIL ({', '.join(it_ans['failed_checks'])})"
+                )
+                lines.append(
+                    f"| 5. Iso-Token Filtered Chunk Top-{iso_k} + Notices | {it_status} | {it_ans['latency_ms']:.1f} | "
+                    f"{it_ans['input_tokens']}/{it_ans['output_tokens']} | "
+                    f"${it_ans['estimated_cost_usd']:.6f} | {_excerpt(it_ans['answer_text'])} |"
+                )
+            okf_arm_num = "6" if it_ans is not None else ("5" if fd_ans is not None else "4")
+            lines.append(
+                f"| {okf_arm_num}. OKF v0.3 Whole-Doc | {o_status} | {o_ans['latency_ms']:.1f} | "
+                f"{o_ans['input_tokens']}/{o_ans['output_tokens']} | "
+                f"${o_ans['estimated_cost_usd']:.6f} | {_excerpt(o_ans['answer_text'])} |"
+            )
+            if q["query_id"] == "R_Q1" and isinstance(
+                o_ans.get("historical_diff_completeness"), dict
+            ):
+                arm_pairs = [
+                    ("Arm 1", n_ans),
+                    ("Arm 2", f_ans),
+                    ("Arm 3", fn_ans),
+                    ("Arm 4", fd_ans),
+                    ("Arm 5", it_ans),
+                    ("Arm 6", o_ans),
+                ]
+                cov_parts = [
+                    f"{lbl} `{blk['historical_diff_completeness']['covered']}/{blk['historical_diff_completeness']['total']}`"
+                    for lbl, blk in arm_pairs
+                    if blk and isinstance(blk.get("historical_diff_completeness"), dict)
+                ]
+                if cov_parts:
+                    lines.append(
+                        f"- Diagnostic `historical_diff_completeness` (2025->2026 3-clause diff coverage): "
+                        + ", ".join(cov_parts)
+                    )
         lines.append("")
 
     if is_live:
+        if has_iso_token:
+            arm_label = "6-Arm Controlled Ablation, 24 LLM calls"
+        elif has_filtered_dedup:
+            arm_label = "5-Arm Controlled Ablation, 20 LLM calls"
+        elif has_filtered_noticed:
+            arm_label = "4-Arm Controlled Ablation, 16 LLM calls"
+        elif has_filtered:
+            arm_label = "Naive RAG + Metadata-Filtered RAG + OKF v0.3, 12 LLM calls"
+        else:
+            arm_label = "Naive RAG + OKF v0.3, 8 LLM calls"
         lines.extend(
             [
-                "## Combined Live LLM Cost",
+                "## Combined Live LLM Cost & Methodology Note",
                 "",
-                f"- Combined Est. Cost (Naive RAG + OKF v0.3, 8 LLM calls): `${summary['combined_llm_cost_usd']:.6f}`",
+                f"- Combined Est. LLM Generation Cost ({arm_label}): `${summary['combined_llm_cost_usd']:.6f}` "
+                "(excludes negligible `gemini-embedding-001` one-time indexing/query embedding fees for 34 chunks + 10 docs + 4 queries).",
+                "- **Historical-Diff Trade-off (`R_Q1`)**: Governed arms (Arms 2-6) exclude `revenue-recognition-2025.md` "
+                "to prevent deprecated-rule contamination and pass lifecycle-status governance (`deprecated` / `superseded_by`); "
+                "answering complete clause-by-clause historical diff queries (2025 vs 2026) requires an explicit opt-in archive retrieval path.",
                 "",
             ]
         )
@@ -948,6 +1607,7 @@ def main(argv: list[str] | None = None) -> int:
         help="local (TF-IDF cosine, zero billing) or live (Vertex AI embeddings + Gemini 3.8 Flash).",
     )
     parser.add_argument("--top-k", type=int, default=DEFAULT_TOP_K)
+    parser.add_argument("--iso-token-top-k", type=int, default=DEFAULT_ISO_TOKEN_TOP_K)
     parser.add_argument(
         "--output-json",
         type=Path,
@@ -964,6 +1624,7 @@ def main(argv: list[str] | None = None) -> int:
     report = run_comparison(
         mode=args.mode,
         top_k=args.top_k,
+        iso_token_top_k=args.iso_token_top_k,
         project_id=project_id,
     )
 

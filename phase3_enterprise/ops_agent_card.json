@@ -1,5 +1,5 @@
 {
-  "name": "GuogleStore MD/QA & VIP CS Operations Agent",
+  "name": "GuogleStore Ops Agent",
   "description": "Production MD/QA and VIP CS Ops LoB agent for Spanner Graph supply-chain Blast Radius traversal (<PROJECT_ID>) and CQRS HITL action proposal drafting grounded in OKF v0.3 ops policies. Non-goal: Does NOT perform monthly financial closing or execute operational actions without explicit HITL approval.",
   "version": "1.0.0",
   "documentationUrl": "https://github.com/<ORG>/gougle-store/tree/main/phase3_enterprise",
@@ -76,7 +76,7 @@
     {
       "id": "hitl_action_proposal",
       "name": "CQRS HITL Action Proposal",
-      "description": "Create PENDING_APPROVAL operational drafts (SETTLEMENT_HOLD capped at 50,000,000 KRW; VIP_COUPON capped at 50,000 KRW) with Approver RBAC enforcement and zero autonomous execution.",
+      "description": "Create PENDING_APPROVAL operational drafts (SETTLEMENT_HOLD, VIP_COUPON) subject to OKF v0.3 policy caps, Approver RBAC enforcement, and zero autonomous execution.",
       "tags": [
         "ops",
         "cqrs",

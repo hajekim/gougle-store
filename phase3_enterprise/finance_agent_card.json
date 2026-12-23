@@ -1,5 +1,5 @@
 {
-  "name": "GuogleStore Finance & Revenue Analytics Agent",
+  "name": "GuogleStore Finance Agent",
   "description": "Production Finance/Revenue LoB agent for Korean retail analytics grounded in BigQuery AGENTS (<PROJECT_ID>.AGENTS) and OKF v0.3 finance policies. Non-goal: Does NOT perform supply-chain graph traversal or operational write-back actions.",
   "version": "1.0.0",
   "documentationUrl": "https://github.com/<ORG>/gougle-store/tree/main/phase3_enterprise",
@@ -61,7 +61,7 @@
     {
       "id": "retail_analytics",
       "name": "Korean Retail Finance Analytics",
-      "description": "Answer GMV, Net Recognized Revenue, VAT Act Art. 29(5), KST monthly boundary, and PG webhook deduplication questions using read-only BigQuery queries. Non-goal: Does NOT traverse supply-chain graphs or create operational write-back proposals.",
+      "description": "Answer GMV, Net Recognized Revenue, VAT Act Art. 29(3)/29(5)/29(7)/30, KST monthly boundary, and PG webhook deduplication questions using read-only BigQuery queries. Non-goal: Does NOT traverse supply-chain graphs or create operational write-back proposals.",
       "tags": [
         "finance",
         "bigquery",

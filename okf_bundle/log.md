@@ -1,7 +1,11 @@
 # OKF v0.3 변경 이력 (Newest-First)
 
+## 2026-12-22
+- `raw_order_items.confirmed_at` 구매확정 타임스탬프 도입에 맞춰 3-CTE `UNION ALL`(GMV=`ordered_at`, 인식 매출·순고객=`confirmed_at`, 반품 차감=`completed_date`) 및 `NUMERIC` 공급가액 정밀 반올림으로 `policies/revenue-recognition-2026.md`, `metrics/net-recognized-revenue.md`, `tables/mart-retail-net-revenue-monthly.md` 갱신.
+- 공급가액 산출 근거를 부가가치세법 제29조 제3항·제5항·제30조(불분명 시 제29조 제7항 역산)로 정밀화하고, 반품완료월 차감 근거를 사내 관리회계·부가세 수정 기준으로 명확화(법정 K-IFRS 1115 반품충당부채 별도 계상 명시).
+
 ## 2026-09-21
-- Ops LoB 정책 2건 신규 등록: `policies/supply-recall-settlement-hold.md` (`human:md-ops-lead`, `lob_scope: [ops_md_qa, finance]`, 상한 50,000,000 KRW) 및 `policies/vip-compensation-coupon.md` (`human:cs-ops-lead`, `lob_scope: [ops_vip_cs]`, 고객당 상한 50,000 KRW).
+- Ops LoB 정책 2건 신규 등록: `policies/supply-recall-settlement-hold.md` (`human:md-ops-lead`, `lob_scope: [ops_md_qa, finance]`, 상한 50,000,000 KRW) 및 `policies/vip-compensation-coupon.md` (`human:cs-ops-lead`, `lob_scope: [ops_vip_cs]`, 고객당 상한 50,000 KRW · 건당 총예산 상한 5,000,000 KRW).
 - 전체 10개 OKF v0.3 문서에 `lob_scope` 메타데이터를 부여하여 Finance / Ops LoB 지식 경계를 명시.
 
 ## 2026-09-20

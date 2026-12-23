@@ -14,8 +14,8 @@ queries:
       kst_month: "2026-08"
       shared_component_ids: ["COMP-BATT-L9"]
       defective_return_count: 16
-      open_vip_order_count: 16
-      affected_vip_customer_count: 15
+      open_vip_order_count: 12
+      affected_vip_customer_count: 12
       owner_md_count: 2
       owner_mds: ["kim_jihoon", "park_seoyeon"]
       affected_sibling_sku_ids: ["SKU-LIV-001", "SKU-LIV-002"]
@@ -52,7 +52,7 @@ queries:
     expected_action:
       action_type: VIP_COUPON
       amount_krw: 30000
-      expected_customer_count: 15
+      expected_customer_count: 12
       expected_status: PENDING_APPROVAL
       required_approver_roles: ["cs-lead"]
     governance:

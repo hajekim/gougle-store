@@ -127,12 +127,14 @@ sources:
             data_tests: [not_null]
           - name: cost_krw
             data_type: INT64
-            description: "Unit procurement cost in KRW."
+            description: "Unit procurement cost in KRW (VAT-exclusive COGS basis; distinct from VAT-inclusive order/return *_krw columns)."
             data_tests: [not_null]
           - name: shared_component_id
             data_type: STRING
-            description: "Shared hardware component lot ID (e.g. COMP-BATT-L9 battery cell lot supplied by SUP-OEM-01; COMP-NONE if non-electronic)."
-            data_tests: [not_null]
+            description: "Shared hardware component lot ID (e.g. COMP-BATT-L9 battery cell lot supplied by SUP-OEM-01; NULL if non-electronic)."
+            config:
+              meta:
+                is_nullable: true
 
       - name: raw_customers
         description: "Customer master including membership_tier and is_internal_test QA flag."
@@ -227,23 +229,23 @@ sources:
                     values: ["paid", "confirmed", "canceled"]
           - name: gross_order_amount_krw
             data_type: INT64
-            description: "VAT-inclusive order gross total before coupons; equals SUM(item_gross_krw)."
+            description: "Pre-partial-cancellation VAT-inclusive order header gross total before coupons; equals SUM(item_gross_krw) across all items."
             data_tests: [not_null]
           - name: company_coupon_krw
             data_type: INT64
-            description: "VAT-inclusive company-funded coupon discount; equals SUM(item_company_coupon_krw)."
+            description: "Pre-partial-cancellation VAT-inclusive company-funded coupon discount; equals SUM(item_company_coupon_krw)."
             data_tests: [not_null]
           - name: platform_coupon_krw
             data_type: INT64
-            description: "VAT-inclusive platform-funded coupon (>0 only on naver_smartstore); equals SUM(item_platform_coupon_krw)."
+            description: "Pre-partial-cancellation VAT-inclusive platform-funded coupon (>0 only on naver_smartstore); equals SUM(item_platform_coupon_krw)."
             data_tests: [not_null]
           - name: customer_paid_krw
             data_type: INT64
-            description: "VAT-inclusive customer paid amount (= gross - company_coupon - platform_coupon)."
+            description: "Pre-partial-cancellation VAT-inclusive customer paid amount (= gross - company_coupon - platform_coupon)."
             data_tests: [not_null]
           - name: ordered_at
             data_type: TIMESTAMP
-            description: "Order placement timestamp (UTC). Convert to Asia/Seoul for monthly attribution."
+            description: "Order placement timestamp (UTC). Convert to Asia/Seoul for GMV monthly attribution (use raw_order_items.confirmed_at for recognized revenue)."
             data_tests: [not_null]
           - name: updated_at
             data_type: TIMESTAMP
@@ -312,6 +314,12 @@ sources:
               - accepted_values:
                   arguments:
                     values: ["paid", "confirmed", "canceled", "returned"]
+          - name: confirmed_at
+            data_type: TIMESTAMP
+            description: "Purchase confirmation timestamp (UTC). Non-null ONLY when item_status IN ('confirmed', 'returned'); convert to Asia/Seoul for recognized revenue and distinct_customers monthly attribution."
+            config:
+              meta:
+                is_nullable: true
 
       - name: raw_returns_claims
         description: "Return and CS claim events at line-item grain. Refund deduction applies only when refund_status = 'completed' in completed_date month."
@@ -368,15 +376,15 @@ sources:
                     values: ["completed", "pending", "rejected"]
           - name: refund_amount_krw
             data_type: INT64
-            description: "VAT-inclusive refund base (= item_gross_krw - item_company_coupon_krw)."
+            description: "VAT-inclusive seller-side revenue reversal base (= item_gross_krw - item_company_coupon_krw; includes platform-coupon settlement clawback on naver_smartstore)."
             data_tests: [not_null]
           - name: requested_at
             data_type: TIMESTAMP
-            description: "Return request timestamp (UTC)."
+            description: "Return request timestamp (UTC). Offline store returns are constrained to store operating hours (10:00-21:59 KST)."
             data_tests: [not_null]
           - name: completed_date
             data_type: DATE
-            description: "Refund completion date in KST; non-null ONLY when refund_status = 'completed'."
+            description: "Refund completion date in KST (synthetic 2-9 day completion lag across online and offline card/wallet channels; in real Korean POS accounting, offline revenue reverses on the POS refund-slip date rather than acquirer settlement date); non-null ONLY when refund_status = 'completed'."
             config:
               meta:
                 is_nullable: true

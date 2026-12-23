@@ -51,8 +51,8 @@ def test_local_graph_blast_radius_matches_ground_truth() -> None:
     assert report.affected_sibling_sku_ids == ["SKU-LIV-001", "SKU-LIV-002"]
     assert report.shared_component_affected_sku_ids == ["SKU-LIV-001", "SKU-LIV-002"]
     assert report.defective_return_count == truth["aug_high_defective_return_count"] == 16
-    assert report.open_vip_order_count == truth["sibling_subsidiary_open_vip_order_count"] == 16
-    assert report.affected_vip_customer_count == 15
+    assert report.open_vip_order_count == truth["sibling_subsidiary_open_vip_order_count"] == 12
+    assert report.affected_vip_customer_count == 12
     assert report.affected_vip_customer_ids == truth["sibling_subsidiary_open_vip_customer_ids"]
     assert set(report.owner_md_contacts.keys()) == {"kim_jihoon", "park_seoyeon"}
     assert "SUP-OEM-01" in report.owner_md_contacts["kim_jihoon"]
@@ -176,18 +176,27 @@ def test_hitl_graph_interrupt_reject_and_invalid_retransition() -> None:
         proposal_id = paused["proposal_id"]
 
         resumed = graph.invoke(
-            Command(resume={"approved": False, "approver": "finance-lead"}),
+            Command(resume={"approved": False, "approver": "cs-lead"}),
             config=config,
         )
         assert resumed["status"] == ActionStatus.REJECTED.value
-        assert resumed["approver"] == "finance-lead"
+        assert resumed["approver"] == "cs-lead"
         assert resumed["execution_receipt"] is None
 
-        with pytest.raises(ValueError, match="already finalized"):
+        # Unauthorized role gets PermissionError (403) BEFORE finalized ValueError (409).
+        with pytest.raises(PermissionError, match="not authorized"):
             store.transition_status(
                 proposal_id,
                 ActionStatus.APPROVED_EXECUTED,
                 approver="md-lead",
+                execution_receipt="EXEC-INVALID",
+            )
+        # Authorized role gets ValueError (409) on already-finalized proposal.
+        with pytest.raises(ValueError, match="already finalized"):
+            store.transition_status(
+                proposal_id,
+                ActionStatus.APPROVED_EXECUTED,
+                approver="cs-lead:lee",
                 execution_receipt="EXEC-INVALID",
             )
     finally:
@@ -239,8 +248,8 @@ def test_a2a_server_agent_card_and_message_send_endpoints() -> None:
             blast_payload = json.loads(rpc_body["result"]["parts"][0]["text"])
             assert blast_payload["skill"] == "supply_blast_radius"
             assert blast_payload["report"]["defective_return_count"] == 16
-            assert blast_payload["report"]["open_vip_order_count"] == 16
-            assert blast_payload["report"]["affected_vip_customer_count"] == 15
+            assert blast_payload["report"]["open_vip_order_count"] == 12
+            assert blast_payload["report"]["affected_vip_customer_count"] == 12
 
             alias_resp = await client.post(
                 "/",
@@ -260,7 +269,7 @@ def test_a2a_server_agent_card_and_message_send_endpoints() -> None:
             assert alias_resp.status_code == 200
             alias_payload = json.loads(alias_resp.json()["result"]["parts"][0]["text"])
             assert alias_payload["skill"] == "retail_analytics"
-            assert alias_payload["aug_2026_totals"]["gmv_krw"] == 28_283_000
+            assert alias_payload["aug_2026_totals"]["gmv_krw"] == 29_386_000
 
             rest_resp = await client.post(
                 "/message:send",
@@ -302,15 +311,35 @@ def test_spanner_ddl_gql_and_gemini_enterprise_template_assets() -> None:
     ddl = (PHASE3_DIR / "spanner_graph_schema.sql").read_text(encoding="utf-8")
     assert "CREATE PROPERTY GRAPH GuogleStoreSupplyGraph" in ddl
     assert "CREATE TABLE SharedComponents" in ddl
+    assert "CREATE TABLE ProductComponents" in ddl
     assert "CREATE TABLE ActionProposals" in ddl
+    assert "DEFAULT ('PENDING_APPROVAL')" in ddl
+    assert "ck_action_approver_required" in ddl
+    assert "ck_action_receipt_required" in ddl
+    assert "confirmed_at" in ddl
     assert "LABEL SUBSIDIARY_OF" in ddl
     assert "LABEL USES_COMPONENT" in ddl
+    assert "COMP-NONE" not in ddl
+
+    fgac = (PHASE3_DIR / "spanner_fgac.sql").read_text(encoding="utf-8")
+    fgac_norm = " ".join(fgac.split())
+    assert "CREATE ROLE guoglestore_ops_proposer" in fgac_norm
+    assert "CREATE ROLE guoglestore_ops_executor" in fgac_norm
+    assert "GRANT SELECT, INSERT (" in fgac_norm
+    proposer_insert = fgac_norm.split("GRANT SELECT, INSERT (", 1)[1].split(")", 1)[0]
+    for restricted_col in ("status", "approver", "execution_receipt", "decided_at", "executed_at"):
+        assert restricted_col not in proposer_insert
+    assert "ON TABLE ActionProposals TO ROLE guoglestore_ops_proposer" in fgac_norm
+    assert "GRANT SELECT ON PROPERTY GRAPH" not in fgac_norm
+    assert "GRANT SELECT, UPDATE (" in fgac_norm
 
     gql = (PHASE3_DIR / "spanner_blast_radius.gql").read_text(encoding="utf-8")
     assert "GRAPH GuogleStoreSupplyGraph" in gql
     assert "SUBSIDIARY_OF" in gql
     assert "USES_COMPONENT" in gql
     assert "membership_tier: 'vip'" in gql
+    assert "@start_utc" in gql and "@end_utc" in gql
+    assert "sibling_sup.supplier_id <> defective_sup.supplier_id" in gql
 
     template = json.loads(
         (PHASE3_DIR / "gemini_enterprise_agent_card.json").read_text(encoding="utf-8")
@@ -704,22 +733,91 @@ def test_deploy_spanner_graph_row_builder() -> None:
 
     payloads = build_spanner_table_rows(DEFAULT_CSV_DIR)
     counts = {table: len(rows) for table, (_, rows) in payloads.items()}
-    assert counts == {
-        "Suppliers": 12,
-        "SupplierHierarchy": 9,
-        "SharedComponents": 5,
-        "Products": 12,
-        "Customers": 188,
-        "Orders": 897,
-        "OrderItems": 1376,
-        "ReturnsClaims": 105,
-    }
+    assert counts["Suppliers"] == 12
+    assert counts["SupplierHierarchy"] == 9
+    assert counts["SharedComponents"] == 4
+    assert counts["Products"] == 12
+    assert counts["ProductComponents"] >= 4
+    assert counts["Customers"] == 188
+    assert counts["Orders"] == 901
+    assert counts["OrderItems"] == 1385
+    assert counts["ReturnsClaims"] == 109
+    comp_ids = {row[0] for row in payloads["SharedComponents"][1]}
+    assert "COMP-NONE" not in comp_ids
+
+
+def test_local_graph_detects_same_subsidiary_sibling_oem_shared_component(tmp_path: Path) -> None:
+    import csv
+
+    for csv_file in DEFAULT_CSV_DIR.glob("*.csv"):
+        (tmp_path / csv_file.name).write_text(csv_file.read_text(encoding="utf-8"), encoding="utf-8")
+
+    def _append_dict_row(filename: str, row_data: dict[str, str]) -> None:
+        path = tmp_path / filename
+        with path.open("r", encoding="utf-8", newline="") as rf:
+            fieldnames = csv.DictReader(rf).fieldnames or []
+        with path.open("a", encoding="utf-8", newline="") as wf:
+            writer = csv.DictWriter(wf, fieldnames=fieldnames)
+            writer.writerow(row_data)
+
+    _append_dict_row(
+        "raw_products.csv",
+        {
+            "sku_id": "SKU-SAME-SUB-99",
+            "supplier_id": "SUP-OEM-02",
+            "product_name": "같은 자회사 형제 OEM 제품",
+            "category_l1": "electronics",
+            "category_l2": "audio",
+            "list_price_krw": "500000",
+            "cost_krw": "300000",
+            "shared_component_id": "COMP-BATT-L9",
+        },
+    )
+    _append_dict_row(
+        "raw_orders.csv",
+        {
+            "order_event_id": "EVT-SAME-SUB-01",
+            "order_id": "ORD-SAME-SUB-01",
+            "customer_id": "CUST-0004",
+            "channel_id": "own_app",
+            "payment_method": "card",
+            "order_status": "paid",
+            "gross_order_amount_krw": "500000",
+            "company_coupon_krw": "0",
+            "platform_coupon_krw": "0",
+            "customer_paid_krw": "500000",
+            "ordered_at": "2026-08-20T01:00:00Z",
+            "updated_at": "2026-08-20T01:00:00Z",
+        },
+    )
+    _append_dict_row(
+        "raw_order_items.csv",
+        {
+            "order_item_id": "ITEM-SAME-SUB-01",
+            "order_id": "ORD-SAME-SUB-01",
+            "sku_id": "SKU-SAME-SUB-99",
+            "quantity": "1",
+            "unit_price_krw": "500000",
+            "item_gross_krw": "500000",
+            "item_company_coupon_krw": "0",
+            "item_platform_coupon_krw": "0",
+            "item_status": "paid",
+            "confirmed_at": "",
+        },
+    )
+
+    engine = LocalSupplyGraphEngine.from_csv_dir(tmp_path)
+    report = engine.run_blast_radius()
+    assert "SUP-OEM-02" in report.sibling_supplier_ids
+    assert "SKU-SAME-SUB-99" in report.affected_sibling_sku_ids
+    assert "ORD-SAME-SUB-01" in report.open_vip_order_ids
 
 
 def test_spanner_live_adapters_and_ops_model_resolution(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from contextlib import contextmanager
+    from datetime import datetime, timedelta, timezone
     import inspect
 
     from phase3_enterprise.ops_agent import (
@@ -780,7 +878,11 @@ def test_spanner_live_adapters_and_ops_model_resolution(
                 return [r for r in self._rows.values() if r[1] == key]
             if "WHERE proposal_id = @proposal_id" in sql:
                 row = self._rows.get(params["proposal_id"])
-                return [row] if row is not None else []
+                if row is None:
+                    return []
+                if "CURRENT_TIMESTAMP() AS spanner_now" in sql:
+                    return [[*row, datetime.now(timezone.utc)]]
+                return [row]
             if "WHERE status = @status" in sql:
                 status = params["status"]
                 return [r for r in self._rows.values() if r[8] == status]
@@ -795,6 +897,8 @@ def test_spanner_live_adapters_and_ops_model_resolution(
             del param_types
             params = params or {}
             if sql.strip().startswith("INSERT INTO ActionProposals"):
+                # FGAC column-level INSERT omits status/approver/execution_receipt so DB DEFAULT applies.
+                assert "status" not in params
                 pid = params["proposal_id"]
                 self._rows[pid] = [
                     pid,
@@ -805,11 +909,13 @@ def test_spanner_live_adapters_and_ops_model_resolution(
                     params["evidence_query_id"],
                     params["policy_ref"],
                     params["trace_id"],
-                    params["status"],
+                    "PENDING_APPROVAL",
                     params["proposed_by"],
                     None,
                     None,
                     params["created_at"],
+                    None,
+                    None,
                     None,
                     None,
                 ]
@@ -817,13 +923,48 @@ def test_spanner_live_adapters_and_ops_model_resolution(
             if sql.strip().startswith("UPDATE ActionProposals"):
                 pid = params["proposal_id"]
                 row = self._rows.get(pid)
-                if row is None or row[8] != "PENDING_APPROVAL":
+                if "SET execution_lease_until = NULL" in sql and "status = @status" not in sql:
+                    if row is None or row[8] != "APPROVED_EXECUTING":
+                        return 0
+                    if "attempt_token" in params and row[16] != params["attempt_token"]:
+                        return 0
+                    row[15] = None
+                    return 1
+                expected_status = (
+                    "APPROVED_EXECUTING"
+                    if "status = 'APPROVED_EXECUTING'" in sql
+                    else "PENDING_APPROVAL"
+                )
+                if row is None or row[8] != expected_status:
                     return 0
                 row[8] = params["status"]
                 row[10] = params["approver"]
-                row[11] = params["execution_receipt"]
-                row[13] = params["decided_at"]
-                row[14] = params["executed_at"]
+                if "execution_receipt = NULL" in sql:
+                    row[11] = None
+                elif "execution_receipt" in params:
+                    row[11] = params["execution_receipt"]
+                if "decided_at = CURRENT_TIMESTAMP()" in sql and row[13] is None:
+                    row[13] = datetime.now(timezone.utc)
+                elif "decided_at = COALESCE(decided_at, CURRENT_TIMESTAMP())" in sql and row[13] is None:
+                    row[13] = datetime.now(timezone.utc)
+                elif "decided_at" in params and row[13] is None:
+                    row[13] = params["decided_at"]
+                if "executed_at = NULL" in sql:
+                    row[14] = None
+                elif "executed_at = CURRENT_TIMESTAMP()" in sql:
+                    row[14] = datetime.now(timezone.utc)
+                elif "executed_at" in params:
+                    row[14] = params["executed_at"]
+                if "execution_lease_until = NULL" in sql:
+                    row[15] = None
+                elif "TIMESTAMP_ADD(CURRENT_TIMESTAMP(), INTERVAL @lease_seconds SECOND)" in sql:
+                    row[15] = datetime.now(timezone.utc) + timedelta(
+                        seconds=int(params["lease_seconds"])
+                    )
+                elif "execution_lease_until" in params:
+                    row[15] = params["execution_lease_until"]
+                if "attempt_token" in params and "SET" in sql and "attempt_token = @attempt_token" in sql.split("WHERE")[0]:
+                    row[16] = params["attempt_token"]
                 return 1
             if sql.strip().startswith("DELETE FROM ActionProposals"):
                 pid = params["proposal_id"]
@@ -851,7 +992,7 @@ def test_spanner_live_adapters_and_ops_model_resolution(
     assert report.shared_component_ids == ["COMP-BATT-L9"]
     assert report.upward_paths == [["SUP-OEM-01", "SUP-SUB-01", "SUP-HOLD-01"]]
     assert report.owner_md_contacts == {
-        "kim_jihoon": ["SUP-HOLD-01", "SUP-OEM-01"],
+        "kim_jihoon": ["SUP-HOLD-01", "SUP-OEM-01", "SUP-SUB-01"],
         "park_seoyeon": ["SUP-SUB-02"],
     }
 
@@ -861,8 +1002,11 @@ def test_spanner_live_adapters_and_ops_model_resolution(
         query_id="spanner-unit-1",
         trace_id="trace-test-123",
     )
-    br_out = json.loads(toolkit.query_supply_blast_radius())
+    br_out = json.loads(
+        toolkit.query_supply_blast_radius(sku_id="SKU-ELEC-001", kst_month="2026-08")
+    )
     assert br_out["report"]["defective_return_count"] == 1
+    toolkit.read_ops_okf_policy("policies/supply-recall-settlement-hold.md")
 
     hold_out = json.loads(
         toolkit.propose_settlement_hold_tool(
@@ -870,6 +1014,7 @@ def test_spanner_live_adapters_and_ops_model_resolution(
             hold_amount_krw=15_000_000,
             reason="Spanner unit test",
             evidence_query_id=br_out["evidence_query_id"],
+            policy_ref="policies/supply-recall-settlement-hold.md",
             idempotency_key="spanner-unit-idem-1",
         )
     )
@@ -886,6 +1031,7 @@ def test_spanner_live_adapters_and_ops_model_resolution(
             hold_amount_krw=15_000_000,
             reason="Spanner unit dup",
             evidence_query_id=br_out["evidence_query_id"],
+            policy_ref="policies/supply-recall-settlement-hold.md",
             idempotency_key="spanner-unit-idem-1",
         )
     )
@@ -893,11 +1039,50 @@ def test_spanner_live_adapters_and_ops_model_resolution(
     assert dedup_out["proposal_id"] == pid
 
     with pytest.raises(PermissionError, match="not authorized"):
-        store.finalize_decision(pid, ActionStatus.APPROVED_EXECUTED, approver="cs-lead")
+        store.finalize_decision(
+            pid,
+            ActionStatus.APPROVED_EXECUTED,
+            approver="cs-lead",
+            execution_receipt=f"EXEC-{pid}",
+        )
 
-    finalized = store.finalize_decision(pid, ActionStatus.APPROVED_EXECUTED, approver="md-lead")
+    with pytest.raises(ValueError, match="execution_receipt"):
+        store.finalize_decision(pid, ActionStatus.APPROVED_EXECUTED, approver="md-lead")
+
+    finalized = store.finalize_decision(
+        pid,
+        ActionStatus.APPROVED_EXECUTED,
+        approver="md-lead",
+        execution_receipt=f"EXEC-{pid}",
+    )
     assert finalized.status == ActionStatus.APPROVED_EXECUTED
     assert finalized.execution_receipt == f"EXEC-{pid}"
+
+    # Verify SpannerActionProposalStore claim_for_execution -> cancel_execution (APPROVED_EXECUTING -> REJECTED)
+    cancel_draft, _ = propose_settlement_hold(
+        store,
+        supplier_id="SUP-OEM-01",
+        hold_amount_krw=10_000_000,
+        reason="Spanner cancel test",
+        evidence_query_id="ev-spanner-cancel",
+        idempotency_key="spanner-unit-cancel-1",
+    )
+    claimed_sp = store.claim_for_execution(cancel_draft.proposal_id, approver="md-lead:kim")
+    # Active lease must block manual complete_execution (expected_attempt_token=None) to prevent split-brain!
+    with pytest.raises(ValueError, match="active execution lease"):
+        store.complete_execution(
+            cancel_draft.proposal_id,
+            approver="finance-controller:park",
+            execution_receipt="ERP-MANUAL-RACE",
+            expected_attempt_token=None,
+        )
+    store.release_execution_lease(cancel_draft.proposal_id, attempt_token=claimed_sp.attempt_token)
+    canceled = store.cancel_execution(cancel_draft.proposal_id, approver="finance-controller:park")
+    assert canceled.status == ActionStatus.REJECTED
+    assert canceled.approver == "md-lead:kim"
+    assert canceled.execution_receipt is None
+    assert store.delete_proposal(cancel_draft.proposal_id) is True
+
     assert len(store.list_all()) == 1
     assert store.delete_proposal(pid) is True
     assert store.list_all() == []
@@ -910,12 +1095,18 @@ def test_spanner_live_adapters_and_ops_model_resolution(
             query_id="local-trace-1",
             trace_id="trace-test-123",
         )
+        local_br = json.loads(
+            local_toolkit.query_supply_blast_radius(sku_id="SKU-ELEC-001", kst_month="2026-08")
+        )
+        local_toolkit.read_ops_okf_policy("policies/supply-recall-settlement-hold.md")
+        local_toolkit.read_ops_okf_policy("policies/vip-compensation-coupon.md")
         local_hold = json.loads(
             local_toolkit.propose_settlement_hold_tool(
                 supplier_id="SUP-OEM-01",
                 hold_amount_krw=15_000_000,
                 reason="Local trace_id check",
-                evidence_query_id="GRAPH-BR-SKU-ELEC-001-2026-08-001",
+                evidence_query_id=local_br["evidence_query_id"],
+                policy_ref="policies/supply-recall-settlement-hold.md",
                 idempotency_key="local-trace-hold-1",
             )
         )
@@ -924,7 +1115,8 @@ def test_spanner_live_adapters_and_ops_model_resolution(
                 customer_ids=["CUST-0004"],
                 coupon_amount_krw=20_000,
                 reason="Local trace_id coupon check",
-                evidence_query_id="GRAPH-BR-SKU-ELEC-001-2026-08-001",
+                evidence_query_id=local_br["evidence_query_id"],
+                policy_ref="policies/vip-compensation-coupon.md",
                 idempotency_key="local-trace-coupon-1",
             )
         )
@@ -934,3 +1126,142 @@ def test_spanner_live_adapters_and_ops_model_resolution(
         assert coupon_record is not None and coupon_record.trace_id == "trace-test-123"
     finally:
         local_store.close()
+
+
+def test_spanner_loader_topological_sort_multi_component_and_hop_guard(tmp_path: Path) -> None:
+    from phase3_enterprise.deploy_spanner_graph import (
+        _topological_sort_suppliers,
+        build_spanner_table_rows,
+    )
+    from phase3_enterprise.spanner_live import SpannerGraphEngine
+
+    # Out-of-order 3-level hierarchy must be sorted root -> subsidiary -> oem
+    unordered = [
+        {"supplier_id": "SUP-OEM-99", "parent_supplier_id": "SUP-SUB-99"},
+        {"supplier_id": "SUP-SUB-99", "parent_supplier_id": "SUP-HOLD-99"},
+        {"supplier_id": "SUP-HOLD-99", "parent_supplier_id": ""},
+    ]
+    ordered_ids = [r["supplier_id"] for r in _topological_sort_suppliers(unordered)]
+    assert ordered_ids == ["SUP-HOLD-99", "SUP-SUB-99", "SUP-OEM-99"]
+
+    # Multi-component CSV split matches LocalSupplyGraphEngine M:N semantics
+    for name in (
+        "raw_suppliers.csv",
+        "raw_customers.csv",
+        "raw_orders.csv",
+        "raw_order_items.csv",
+        "raw_returns_claims.csv",
+    ):
+        (tmp_path / name).write_text((DEFAULT_CSV_DIR / name).read_text(encoding="utf-8"), encoding="utf-8")
+    prod_text = (DEFAULT_CSV_DIR / "raw_products.csv").read_text(encoding="utf-8")
+    (tmp_path / "raw_products.csv").write_text(
+        prod_text.replace("COMP-BATT-L9", '"COMP-BATT-L9,COMP-EXTRA-1"', 1),
+        encoding="utf-8",
+    )
+    payloads = build_spanner_table_rows(tmp_path)
+    pc_rows = payloads["ProductComponents"][1]
+    assert ["SKU-ELEC-001", "COMP-BATT-L9", "primary_bom"] in pc_rows
+    assert ["SKU-ELEC-001", "COMP-EXTRA-1", "primary_bom"] in pc_rows
+
+    with pytest.raises(ValueError, match=">= 1"):
+        LocalSupplyGraphEngine.from_csv_dir(DEFAULT_CSV_DIR).run_blast_radius(max_down_hops=0)
+    with pytest.raises(ValueError, match=">= 1"):
+        SpannerGraphEngine(database=object()).run_blast_radius(max_down_hops=0)
+
+
+def test_local_graph_isomorphism_pruning_root_check_and_control_cohort_filters(tmp_path: Path) -> None:
+    """Verify strict GQL isomorphism: 0-VIP pruning, root holding NULL check, and VIP/QA filters."""
+    import csv
+
+    for csv_file in DEFAULT_CSV_DIR.glob("*.csv"):
+        (tmp_path / csv_file.name).write_text(csv_file.read_text(encoding="utf-8"), encoding="utf-8")
+
+    def _append_dict_row(filename: str, row_data: dict[str, str]) -> None:
+        path = tmp_path / filename
+        with path.open("r", encoding="utf-8", newline="") as rf:
+            fieldnames = csv.DictReader(rf).fieldnames or []
+        with path.open("a", encoding="utf-8", newline="") as wf:
+            writer = csv.DictWriter(wf, fieldnames=fieldnames)
+            writer.writerow(row_data)
+
+    # 1. Sibling SKU sharing COMP-BATT-L9 but with ZERO open paid VIP orders must be pruned (like GQL inner join).
+    _append_dict_row(
+        "raw_products.csv",
+        {
+            "sku_id": "SKU-ZERO-VIP-99",
+            "supplier_id": "SUP-OEM-02",
+            "product_name": "무주문 형제 제품",
+            "category_l1": "living",
+            "category_l2": "air",
+            "list_price_krw": "200000",
+            "cost_krw": "120000",
+            "shared_component_id": "COMP-BATT-L9",
+        },
+    )
+    # 2. Inject August paid orders on SKU-LIV-001 from a gold customer and an internal QA customer -> both must be filtered out.
+    _append_dict_row(
+        "raw_customers.csv",
+        {
+            "customer_id": "CUST-GOLD-CTRL",
+            "membership_tier": "gold",
+            "region": "Seoul",
+            "is_internal_test": "False",
+            "joined_at": "2026-01-01T00:00:00Z",
+        },
+    )
+    _append_dict_row(
+        "raw_customers.csv",
+        {
+            "customer_id": "CUST-QA-CTRL",
+            "membership_tier": "vip",
+            "region": "Seoul",
+            "is_internal_test": "True",
+            "joined_at": "2026-01-01T00:00:00Z",
+        },
+    )
+    for tag, cid in (("GOLD", "CUST-GOLD-CTRL"), ("QA", "CUST-QA-CTRL")):
+        _append_dict_row(
+            "raw_orders.csv",
+            {
+                "order_event_id": f"EVT-CTRL-{tag}",
+                "order_id": f"ORD-CTRL-{tag}",
+                "customer_id": cid,
+                "channel_id": "own_app",
+                "payment_method": "card",
+                "order_status": "paid",
+                "gross_order_amount_krw": "249000",
+                "company_coupon_krw": "0",
+                "platform_coupon_krw": "0",
+                "customer_paid_krw": "249000",
+                "ordered_at": "2026-08-22T02:00:00Z",
+                "updated_at": "2026-08-22T02:00:00Z",
+            },
+        )
+        _append_dict_row(
+            "raw_order_items.csv",
+            {
+                "order_item_id": f"ITEM-CTRL-{tag}",
+                "order_id": f"ORD-CTRL-{tag}",
+                "sku_id": "SKU-LIV-001",
+                "quantity": "1",
+                "unit_price_krw": "249000",
+                "item_gross_krw": "249000",
+                "item_company_coupon_krw": "0",
+                "item_platform_coupon_krw": "0",
+                "item_status": "paid",
+                "confirmed_at": "",
+            },
+        )
+
+    engine = LocalSupplyGraphEngine.from_csv_dir(tmp_path)
+    report = engine.run_blast_radius()
+    assert "SKU-ZERO-VIP-99" not in report.affected_sibling_sku_ids
+    assert "ORD-CTRL-GOLD" not in report.open_vip_order_ids
+    assert "ORD-CTRL-QA" not in report.open_vip_order_ids
+    assert report.open_vip_order_count == 12
+
+    # 3. max_up_hops=1 stops at SUP-SUB-01 (parent_supplier_id='SUP-HOLD-01' != ''), NOT a root holding -> 0 matches!
+    shallow_report = engine.run_blast_radius(max_up_hops=1)
+    assert shallow_report.root_holding_supplier_ids == []
+    assert shallow_report.affected_sibling_sku_ids == []
+    assert shallow_report.open_vip_order_count == 0

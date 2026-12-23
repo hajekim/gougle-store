@@ -22,7 +22,7 @@ def _parse_frontmatter_markdown(path: Path) -> tuple[dict[str, Any], str]:
     """Parse a Markdown document with YAML frontmatter."""
     if not path.is_file():
         raise FileNotFoundError(f"Agent skill document not found: {path}")
-    raw = path.read_text(encoding="utf-8")
+    raw = path.read_text(encoding="utf-8").replace("\r\n", "\n")
     if not raw.startswith("---\n"):
         raise ValueError(f"Missing YAML frontmatter in skill document: {path}")
     end_idx = raw.find("\n---\n", 4)

@@ -220,7 +220,7 @@ PRODUCTS: list[dict[str, Any]] = [
         "category_l2": "kitchen",
         "list_price_krw": 45000,
         "cost_krw": 19000,
-        "shared_component_id": "COMP-NONE",
+        "shared_component_id": "",
     },
     {
         "sku_id": "SKU-LIV-004",
@@ -230,7 +230,7 @@ PRODUCTS: list[dict[str, Any]] = [
         "category_l2": "fragrance",
         "list_price_krw": 59000,
         "cost_krw": 24000,
-        "shared_component_id": "COMP-NONE",
+        "shared_component_id": "",
     },
     {
         "sku_id": "SKU-BTY-001",
@@ -240,7 +240,7 @@ PRODUCTS: list[dict[str, Any]] = [
         "category_l2": "skincare",
         "list_price_krw": 42000,
         "cost_krw": 14000,
-        "shared_component_id": "COMP-NONE",
+        "shared_component_id": "",
     },
     {
         "sku_id": "SKU-BTY-002",
@@ -250,7 +250,7 @@ PRODUCTS: list[dict[str, Any]] = [
         "category_l2": "skincare",
         "list_price_krw": 38000,
         "cost_krw": 13000,
-        "shared_component_id": "COMP-NONE",
+        "shared_component_id": "",
     },
     {
         "sku_id": "SKU-BTY-003",
@@ -260,7 +260,7 @@ PRODUCTS: list[dict[str, Any]] = [
         "category_l2": "suncare",
         "list_price_krw": 32000,
         "cost_krw": 11000,
-        "shared_component_id": "COMP-NONE",
+        "shared_component_id": "",
     },
     {
         "sku_id": "SKU-BTY-004",
@@ -270,7 +270,7 @@ PRODUCTS: list[dict[str, Any]] = [
         "category_l2": "haircare",
         "list_price_krw": 48000,
         "cost_krw": 17000,
-        "shared_component_id": "COMP-NONE",
+        "shared_component_id": "",
     },
 ]
 
@@ -289,7 +289,7 @@ OFFLINE_CHANNEL_IDS = {
 
 
 def round_vat_supply(amount_krw: int) -> int:
-    """Convert VAT-inclusive KRW integer to supply value using Korean VAT Act Art. 29(5)."""
+    """Convert VAT-inclusive KRW integer to supply value (VAT Act Art. 29(3)/30; Art. 29(5) exclusions; Art. 29(7) fallback)."""
     return int((Decimal(amount_krw) / VAT_DIVISOR).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
@@ -387,31 +387,64 @@ def _append_order_with_items(
     ordered_at: datetime,
     chosen_skus: list[tuple[dict[str, Any], int]],
     rng: random.Random,
+    confirm_rng: random.Random,
     orders: list[dict[str, Any]],
     order_items: list[dict[str, Any]],
     allow_partial_cancel: bool = True,
     duplicate_retries: int = 0,
+    confirm_delay_days: int | None = None,
 ) -> tuple[int, int, list[dict[str, Any]]]:
     order_id = f"ORD-2026-{order_seq:05d}"
+    is_offline = channel_id in OFFLINE_CHANNEL_IDS
+    effective_order_status = order_status
+    if is_offline and effective_order_status == "paid":
+        effective_order_status = "confirmed"
+
+    dataset_end_kst = datetime(2026, 9, 30, 22, 0, tzinfo=KST)
+    planned_confirm_dt: datetime | None = None
+    if effective_order_status == "confirmed":
+        if is_offline:
+            planned_confirm_dt = ordered_at
+        elif confirm_delay_days is not None:
+            planned_confirm_dt = ordered_at + timedelta(days=confirm_delay_days)
+        else:
+            planned_confirm_dt = ordered_at + timedelta(
+                days=confirm_rng.randint(2, 6), hours=confirm_rng.randint(1, 12)
+            )
+        if planned_confirm_dt > dataset_end_kst:
+            # Leave post-cutoff confirmations naturally unconfirmed instead of clamping.
+            effective_order_status = "paid"
+            planned_confirm_dt = None
+
     created_items: list[dict[str, Any]] = []
     partial_cancel_idx = -1
     if (
         allow_partial_cancel
+        and not is_offline
         and len(chosen_skus) >= 2
-        and order_status in ("paid", "confirmed")
+        and effective_order_status in ("paid", "confirmed")
         and rng.random() < 0.14
     ):
         partial_cancel_idx = len(chosen_skus) - 1
 
+    max_confirmed_dt: datetime | None = None
     for idx, (product, qty) in enumerate(chosen_skus):
         item_seq += 1
         unit_price = int(product["list_price_krw"])
         item_gross = unit_price * qty
         item_comp, item_plat = _pick_item_coupons(channel_id, item_gross, rng)
-        if order_status == "canceled" or idx == partial_cancel_idx:
+        if effective_order_status == "canceled" or idx == partial_cancel_idx:
             item_status = "canceled"
         else:
-            item_status = order_status
+            item_status = effective_order_status
+
+        confirmed_at_str = ""
+        if item_status in ("confirmed", "returned"):
+            assert planned_confirm_dt is not None
+            confirmed_at_str = format_ts(planned_confirm_dt)
+            if max_confirmed_dt is None or planned_confirm_dt > max_confirmed_dt:
+                max_confirmed_dt = planned_confirm_dt
+
         row = {
             "order_item_id": f"ITEM-{item_seq:06d}",
             "order_id": order_id,
@@ -422,6 +455,7 @@ def _append_order_with_items(
             "item_company_coupon_krw": item_comp,
             "item_platform_coupon_krw": item_plat,
             "item_status": item_status,
+            "confirmed_at": confirmed_at_str,
         }
         order_items.append(row)
         created_items.append(row)
@@ -431,26 +465,55 @@ def _append_order_with_items(
     plat_total = sum(r["item_platform_coupon_krw"] for r in created_items)
     paid_total = gross_total - comp_total - plat_total
 
-    base_updated = ordered_at + timedelta(hours=rng.randint(1, 36))
-    for retry_idx in range(duplicate_retries + 1):
-        event_seq += 1
-        updated_at = base_updated + timedelta(seconds=retry_idx * 7)
-        orders.append(
-            {
-                "order_event_id": f"EVT-{event_seq:06d}",
-                "order_id": order_id,
-                "customer_id": customer_id,
-                "channel_id": channel_id,
-                "payment_method": payment_method,
-                "order_status": order_status,
-                "gross_order_amount_krw": gross_total,
-                "company_coupon_krw": comp_total,
-                "platform_coupon_krw": plat_total,
-                "customer_paid_krw": paid_total,
-                "ordered_at": format_ts(ordered_at),
-                "updated_at": format_ts(updated_at),
-            }
-        )
+    lag_hours = rng.randint(1, 36)
+    if is_offline:
+        # Offline POS settles and confirms immediately at checkout.
+        base_updated = ordered_at
+    else:
+        base_updated = ordered_at + timedelta(hours=lag_hours)
+        if max_confirmed_dt is not None and base_updated < max_confirmed_dt:
+            base_updated = max_confirmed_dt + timedelta(minutes=rng.randint(1, 30))
+        if base_updated > dataset_end_kst:
+            base_updated = dataset_end_kst
+    if duplicate_retries > 0:
+        # Emit duplicate PG payment authorization webhooks on checkout date (status='paid')
+        # followed by the single final state event (e.g. confirmed 3 days later).
+        for retry_idx in range(duplicate_retries):
+            event_seq += 1
+            webhook_ts = ordered_at + timedelta(seconds=(retry_idx + 1) * 7)
+            orders.append(
+                {
+                    "order_event_id": f"EVT-{event_seq:06d}",
+                    "order_id": order_id,
+                    "customer_id": customer_id,
+                    "channel_id": channel_id,
+                    "payment_method": payment_method,
+                    "order_status": "paid",
+                    "gross_order_amount_krw": gross_total,
+                    "company_coupon_krw": comp_total,
+                    "platform_coupon_krw": plat_total,
+                    "customer_paid_krw": paid_total,
+                    "ordered_at": format_ts(ordered_at),
+                    "updated_at": format_ts(webhook_ts),
+                }
+            )
+    event_seq += 1
+    orders.append(
+        {
+            "order_event_id": f"EVT-{event_seq:06d}",
+            "order_id": order_id,
+            "customer_id": customer_id,
+            "channel_id": channel_id,
+            "payment_method": payment_method,
+            "order_status": effective_order_status,
+            "gross_order_amount_krw": gross_total,
+            "company_coupon_krw": comp_total,
+            "platform_coupon_krw": plat_total,
+            "customer_paid_krw": paid_total,
+            "ordered_at": format_ts(ordered_at),
+            "updated_at": format_ts(base_updated),
+        }
+    )
 
     return event_seq, item_seq, created_items
 
@@ -489,26 +552,34 @@ def _compute_mart_and_truth(
     customers_by_key: dict[tuple[str, str, str], set[str]] = defaultdict(set)
     refund_by_key: dict[tuple[str, str, str], int] = defaultdict(int)
 
+    cross_month_confirm_items = 0
     for item in order_items:
         order = order_map[item["order_id"]]
         if customer_map[order["customer_id"]]["is_internal_test"]:
             continue
         ordered_dt = datetime.fromisoformat(order["ordered_at"].replace("Z", "+00:00"))
-        rev_month = kst_month_start(ordered_dt).isoformat()
+        order_month = kst_month_start(ordered_dt).isoformat()
         channel_id = order["channel_id"]
         cat_l1 = product_map[item["sku_id"]]["category_l1"]
-        key = (rev_month, channel_id, cat_l1)
+        gmv_key = (order_month, channel_id, cat_l1)
 
         if order["order_status"] in ("paid", "confirmed") and item["item_status"] != "canceled":
-            gmv_by_key[key] += int(item["item_gross_krw"])
+            gmv_by_key[gmv_key] += int(item["item_gross_krw"])
 
         if item["item_status"] in ("confirmed", "returned"):
+            if not item.get("confirmed_at"):
+                raise ValueError(f"Missing confirmed_at on confirmed/returned item {item['order_item_id']}")
+            confirmed_dt = datetime.fromisoformat(item["confirmed_at"].replace("Z", "+00:00"))
+            confirm_month = kst_month_start(confirmed_dt).isoformat()
+            if confirm_month != order_month:
+                cross_month_confirm_items += 1
+            rec_key = (confirm_month, channel_id, cat_l1)
             supply = round_vat_supply(
                 int(item["item_gross_krw"]) - int(item["item_company_coupon_krw"])
             )
-            recognized_by_key[key] += supply
-            coupon_by_key[key] += int(item["item_company_coupon_krw"])
-            customers_by_key[key].add(order["customer_id"])
+            recognized_by_key[rec_key] += supply
+            coupon_by_key[rec_key] += int(item["item_company_coupon_krw"])
+            customers_by_key[rec_key].add(order["customer_id"])
 
     for ret in returns_claims:
         if ret["refund_status"] != "completed":
@@ -636,6 +707,9 @@ def _compute_mart_and_truth(
         order = order_map[item["order_id"]]
         if order["order_status"] != "paid":
             continue
+        ordered_dt = datetime.fromisoformat(order["ordered_at"].replace("Z", "+00:00"))
+        if kst_month_start(ordered_dt) != date(2026, 8, 1):
+            continue
         cust = customer_map[order["customer_id"]]
         if cust["is_internal_test"] or cust["membership_tier"] != "vip":
             continue
@@ -690,6 +764,7 @@ def _compute_mart_and_truth(
             "sibling_subsidiary_open_vip_customer_ids": sorted(sibling_open_vip_customers),
         },
         "kst_utc_boundary_real_orders": kst_utc_boundary_orders,
+        "cross_month_confirm_items": cross_month_confirm_items,
     }
     return mart_rows, truth
 
@@ -697,6 +772,7 @@ def _compute_mart_and_truth(
 def generate_dataset(seed: int = SEED) -> GeneratedDataset:
     """Generate the complete deterministic GuogleStore retail dataset in memory."""
     rng = random.Random(seed)
+    confirm_rng = random.Random(seed + 1009)
     customers = _build_customers(rng)
     real_customers = [c for c in customers if not c["is_internal_test"]]
     vip_customers = [c for c in real_customers if c["membership_tier"] == "vip"]
@@ -733,18 +809,37 @@ def generate_dataset(seed: int = SEED) -> GeneratedDataset:
             payment_method = _pick_payment_method(channel_id, rng)
 
             day_offset = rng.randint(0, days_in_month - 1)
-            hour = rng.randint(0, 23)
+            hour = rng.randint(10, 21) if channel_id in OFFLINE_CHANNEL_IDS else rng.randint(0, 23)
             minute = rng.randint(0, 59)
             ordered_at = month_start + timedelta(days=day_offset, hours=hour, minutes=minute)
 
-            if month == 9 and day_offset >= 22:
+            was_late_aug_sampled_paid = False
+            if channel_id in OFFLINE_CHANNEL_IDS:
+                order_status = rng.choices(["confirmed", "canceled"], weights=[91, 9])[0]
+            elif month == 9 and day_offset >= 22:
                 order_status = rng.choices(["paid", "confirmed", "canceled"], weights=[45, 45, 10])[0]
+            elif month == 8 and day_offset >= 24:
+                # Preserve deterministic PRNG draw count while ensuring non-recalled late-Aug
+                # orders confirm normally (only recall-affected VIP orders stay held in 'paid').
+                sampled_status = rng.choices(["confirmed", "paid", "canceled"], weights=[76, 14, 10])[0]
+                was_late_aug_sampled_paid = sampled_status == "paid"
+                order_status = "confirmed" if was_late_aug_sampled_paid else sampled_status
             else:
-                order_status = rng.choices(["confirmed", "paid", "canceled"], weights=[78, 12, 10])[0]
+                order_status = rng.choices(["confirmed", "canceled"], weights=[90, 10])[0]
 
             num_items = rng.choices([1, 2, 3], weights=[55, 33, 12])[0]
             picked_products = rng.sample(PRODUCTS, k=num_items)
             chosen_skus = [(prod, rng.choices([1, 2], weights=[82, 18])[0]) for prod in picked_products]
+
+            # Keep non-injected online orders for recalled SKUs outside the Aug 25-31 recall-hold
+            # window (still ordered & confirmed inside August 2026 -> zero monthly ground-truth shift).
+            if (
+                month == 8
+                and day_offset >= 24
+                and channel_id not in OFFLINE_CHANNEL_IDS
+                and any(p["sku_id"] in {"SKU-LIV-001", "SKU-LIV-002"} for p, _ in chosen_skus)
+            ):
+                ordered_at = ordered_at - timedelta(days=10)
 
             event_seq, item_seq, created_items = _append_order_with_items(
                 order_seq=order_seq,
@@ -757,11 +852,12 @@ def generate_dataset(seed: int = SEED) -> GeneratedDataset:
                 ordered_at=ordered_at,
                 chosen_skus=chosen_skus,
                 rng=rng,
+                confirm_rng=confirm_rng,
                 orders=orders,
                 order_items=order_items,
             )
 
-            if is_qa or order_status != "confirmed":
+            if is_qa or order_status != "confirmed" or was_late_aug_sampled_paid:
                 continue
 
             for item in created_items:
@@ -784,17 +880,46 @@ def generate_dataset(seed: int = SEED) -> GeneratedDataset:
                 refund_status = rng.choices(
                     ["completed", "pending", "rejected"], weights=[72, 18, 10]
                 )[0]
-                req_dt = ordered_at + timedelta(days=rng.randint(2, 14), hours=rng.randint(1, 10))
-                if req_dt >= datetime(2026, 9, 30, 23, 0, tzinfo=KST):
-                    req_dt = datetime(2026, 9, 28, 15, 0, tzinfo=KST)
+                confirmed_dt = datetime.fromisoformat(item["confirmed_at"].replace("Z", "+00:00"))
+                req_horizon = datetime(2026, 9, 30, 22, 59, tzinfo=KST)
+                req_dt = max(
+                    confirmed_dt + timedelta(hours=1),
+                    ordered_at + timedelta(days=rng.randint(2, 14), hours=rng.randint(1, 10)),
+                )
+                if channel_id in OFFLINE_CHANNEL_IDS:
+                    # Offline store returns are requested during store operating hours (10:00-21:59 KST);
+                    # completed_date uses a synthetic 2-9 day lag across card and wallet refunds.
+                    req_kst = req_dt.astimezone(KST)
+                    if req_kst.hour < 10 or req_kst.hour > 21:
+                        req_kst = req_kst.replace(hour=10 + (req_kst.hour % 12))
+                        if req_kst <= confirmed_dt.astimezone(KST):
+                            req_kst = (confirmed_dt.astimezone(KST) + timedelta(days=1)).replace(
+                                hour=10 + (req_kst.hour % 12)
+                            )
+                        req_dt = req_kst
+                if req_dt > req_horizon:
+                    continue
+
+                # Close pre-September non-recall pending claims as rejected so Jan-Aug ordinary
+                # returns do not violate Korean E-Commerce Act Art. 18(2) 3-business-day SLA.
+                if refund_status == "pending" and req_dt.astimezone(KST).month < 9:
+                    refund_status = "rejected"
+                # Korean E-Commerce Act Art. 17(3): seller-fault (defective/shipping_delay) claims
+                # cannot be rejected; restrict rejected ordinary claims to customer change_of_mind.
+                if refund_status == "rejected" and reason != "change_of_mind":
+                    reason = "change_of_mind"
+                    severity = "low"
 
                 comp_date_str = ""
                 if refund_status == "completed":
-                    item["item_status"] = "returned"
                     comp_dt = req_dt + timedelta(days=rng.randint(2, 9))
-                    if comp_dt.date() > date(2026, 9, 30):
-                        comp_dt = datetime(2026, 9, 29, 12, 0, tzinfo=KST)
-                    comp_date_str = comp_dt.astimezone(KST).date().isoformat()
+                    comp_horizon = datetime(2026, 9, 30, 23, 30, tzinfo=KST)
+                    if comp_dt > comp_horizon:
+                        # Refund still in progress past snapshot cutoff; keep pending.
+                        refund_status = "pending"
+                    else:
+                        item["item_status"] = "returned"
+                        comp_date_str = comp_dt.astimezone(KST).date().isoformat()
 
                 returns_claims.append(
                     {
@@ -834,10 +959,12 @@ def generate_dataset(seed: int = SEED) -> GeneratedDataset:
             ordered_at=ordered_at,
             chosen_skus=chosen,
             rng=rng,
+            confirm_rng=confirm_rng,
             orders=orders,
             order_items=order_items,
             allow_partial_cancel=False,
             duplicate_retries=retries,
+            confirm_delay_days=3,
         )
 
     # Inject concentrated Aug 2026 defective high-severity returns on SKU-ELEC-001 (SUP-OEM-01)
@@ -846,7 +973,14 @@ def generate_dataset(seed: int = SEED) -> GeneratedDataset:
         order_seq += 1
         cust = real_customers[(idx * 5 + 3) % len(real_customers)]
         channel_id = "own_app" if idx % 2 == 0 else "naver_smartstore"
-        ordered_at = datetime(2026, 8, 3 + (idx % 18), 11, 15, tzinfo=KST)
+        ordered_at = datetime(
+            2026,
+            8,
+            3 + (idx % 18),
+            9 + ((idx * 5) % 13),
+            (idx * 17 + 7) % 60,
+            tzinfo=KST,
+        )
         event_seq, item_seq, created_items = _append_order_with_items(
             order_seq=order_seq,
             event_seq=event_seq,
@@ -858,9 +992,11 @@ def generate_dataset(seed: int = SEED) -> GeneratedDataset:
             ordered_at=ordered_at,
             chosen_skus=[(defective_sku, 1)],
             rng=rng,
+            confirm_rng=confirm_rng,
             orders=orders,
             order_items=order_items,
             allow_partial_cancel=False,
+            confirm_delay_days=2,
         )
         item = created_items[0]
         return_seq += 1
@@ -889,13 +1025,20 @@ def generate_dataset(seed: int = SEED) -> GeneratedDataset:
             }
         )
 
-    # Inject open paid VIP orders on sibling subsidiary SKUs (SUP-SUB-02, SUP-OEM-03 under SUP-HOLD-01)
+    # Inject open paid online VIP orders in Aug 2026 KST on sibling subsidiary SKUs (SUP-SUB-02, SUP-OEM-03 under SUP-HOLD-01)
     sibling_skus = [product_by_sku["SKU-LIV-001"], product_by_sku["SKU-LIV-002"]]
-    for idx in range(8):
+    for idx in range(12):
         order_seq += 1
         cust = vip_customers[idx % len(vip_customers)]
         sku = sibling_skus[idx % 2]
-        ordered_at = datetime(2026, 8, 25 + (idx % 6), 14, 30, tzinfo=KST)
+        ordered_at = datetime(
+            2026,
+            8,
+            25 + (idx % 6),
+            9 + ((idx * 7) % 14),
+            (idx * 23 + 11) % 60,
+            tzinfo=KST,
+        )
         event_seq, item_seq, _ = _append_order_with_items(
             order_seq=order_seq,
             event_seq=event_seq,
@@ -907,6 +1050,7 @@ def generate_dataset(seed: int = SEED) -> GeneratedDataset:
             ordered_at=ordered_at,
             chosen_skus=[(sku, 1)],
             rng=rng,
+            confirm_rng=confirm_rng,
             orders=orders,
             order_items=order_items,
             allow_partial_cancel=False,
@@ -928,6 +1072,7 @@ def generate_dataset(seed: int = SEED) -> GeneratedDataset:
             ordered_at=ordered_at,
             chosen_skus=[(PRODUCTS[idx], 1)],
             rng=rng,
+            confirm_rng=confirm_rng,
             orders=orders,
             order_items=order_items,
             allow_partial_cancel=False,
@@ -980,21 +1125,22 @@ def _write_raw_docs(docs_dir: Path, truth: dict[str, Any]) -> None:
 - 적용 범위: `guoglestore_raw`, `guoglestore_mart` 전사 온·오프라인 리테일 채널
 
 ## 1. 공통 전제 및 타임존
-- 모든 원천 금액 컬럼(`*_krw`)은 부가가치세(VAT 10%) 포함 원화 정수(`INT64`)입니다.
-- 월별 집계 기준 타임존은 `Asia/Seoul` (KST)이며, `DATE_TRUNC(DATE(ordered_at, 'Asia/Seoul'), MONTH)`로 귀속월을 산출합니다.
+- 원천 주문·반품 금액 컬럼(`*_krw`)과 정가(`raw_products.list_price_krw`)는 부가가치세(VAT 10%) 포함 원화 정수(`INT64`)이며, 상품 단위 매입원가(`raw_products.cost_krw`)만 VAT 별도 원가 기준입니다(매입원가 집계 시 `/ 1.1` 적용 금지).
+- 월별 집계 기준 타임존은 `Asia/Seoul` (KST)입니다. GMV는 주문일(`ordered_at`) KST 월초, 순매출 인식·구매확정 고객 수는 구매확정일(`raw_order_items.confirmed_at`) KST 월초, 반품 차감은 환불완료일(`raw_returns_claims.completed_date`) 월초로 귀속합니다.
 - 사내 QA 테스트 계정(`is_internal_test = TRUE`)은 모든 매출·GMV·고객 집계에서 제외합니다.
 - `raw_orders`는 불변 PG 웹훅 로그이므로 `raw_order_items` 조인 전 반드시 `QUALIFY ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY updated_at DESC, order_event_id DESC) = 1`로 중복 제거합니다.
 
-## 2. GMV vs 순매출(Net Recognized Revenue) 확정 공식 (부가가치세법 제29조 제5항)
-- **GMV (거래액, VAT 포함, 결제월 KST 기준)**: `order_status IN ('paid', 'confirmed') AND item_status != 'canceled'` 대상 `SUM(item_gross_krw)`.
-- **주문월 인식 매출 (공급가액, 구매확정 기준)**: `item_status IN ('confirmed', 'returned')` 대상 `ROUND((item_gross_krw - item_company_coupon_krw) / 1.1)`.
-  - 자사 부담 쿠폰(`item_company_coupon_krw`)은 부가가치세법상 매출에누리이므로 VAT 포함가에서 선차감 후 `1.1`로 나누어 정수 반올림합니다.
-  - 플랫폼 부담 쿠폰(`item_platform_coupon_krw`, `naver_smartstore` 전용)은 플랫폼 정산 보전액이므로 차감하지 않습니다.
-- **반품완료월 차감 매출 (공급가액, `completed_date` 월 기준)**: `refund_status = 'completed'` 대상 `ROUND(refund_amount_krw / 1.1)` (`refund_amount_krw = item_gross_krw - item_company_coupon_krw`, `completed_date`는 `completed`일 때만 non-null).
-- **월 순매출**: 주문월 인식 매출 CTE와 반품완료월 차감 CTE를 `(revenue_month, channel_id, category_l1)`로 각각 집계한 뒤 `UNION ALL` 후 `GROUP BY`로 합산합니다(`주문월 인식 매출 - 반품완료월 차감 매출`).
+## 2. GMV vs 순매출(Net Recognized Revenue) 확정 공식 (부가가치세법 제29조 제3·5항·제30조 · 사내 관리회계 기준)
+- **GMV (거래액, VAT 포함, 주문·결제월 `ordered_at` KST 기준)**: `order_status IN ('paid', 'confirmed') AND item_status != 'canceled'` 대상 `SUM(item_gross_krw)`. (`raw_orders` 헤더 금액 컬럼은 부분취소 전 최초 주문 기준이므로 라인 집계 시 반드시 `raw_order_items`에서 `item_status != 'canceled'` 필터를 적용합니다.)
+- **구매확정월 인식 매출 (공급가액, `raw_order_items.confirmed_at` KST 월 기준)**: `item_status IN ('confirmed', 'returned') AND confirmed_at IS NOT NULL` 대상 `ROUND(CAST((item_gross_krw - item_company_coupon_krw) AS NUMERIC) / NUMERIC '1.1', 0, 'ROUND_HALF_AWAY_FROM_ZERO')`.
+  - 자사 부담 쿠폰(`item_company_coupon_krw`)은 부가가치세법 제29조 제5항 제1호상 매출에누리이므로 VAT 포함가에서 선차감하고, 제29조 제3항(공급가액 부가세 제외) 및 제30조(10% 세율; 불분명 시 제29조 제7항 100/110 역산 적용)에 따라 공급대가에서 `NUMERIC '1.1'`로 나누어 구오글스토어 사내 원 단위 반올림(`ROUND_HALF_AWAY_FROM_ZERO`)으로 공급가액을 산출합니다. 국고금 관리법 제47조 제2항 원 미만 절사 기준과 비교하면 2026년 8월 기준 공급가액 직접 절사(`TRUNC(공급대가/1.1)`) 대비 인식 매출 `+88 KRW`(반품 `+11 KRW` 반영 시 순매출 `+77 KRW`, 라인별 미배분 1원 발생 가능), 한국 B2C 카드·현금영수증 역산(`부가세 = TRUNC(공급대가/11)`, `공급가액 = 공급대가 - 부가세`, 공급대가 일치) 대비 인식 매출 `-112 KRW`(반품 `-5 KRW` 반영 시 순매출 `-107 KRW`) 차이가 납니다.
+  - 플랫폼 부담 쿠폰(`item_platform_coupon_krw`, `naver_smartstore` 전용)은 구오글스토어 사내 관리회계 기준상 플랫폼 정산 보전액으로 보아 차감하지 않습니다(오픈마켓 플랫폼 사업자의 중개수수료 에누리를 다룬 대법원 2014두298 판례와 별개로, 입점 판매자 입장에서는 사전 약정상 상품 공급가액 직접 감액인지 플랫폼의 제3자 정산 보전금인지에 따라 매출에누리 해당 여부를 검토합니다).
+- **반품완료월 차감 매출 (공급가액, `completed_date` 월 기준)**: `refund_status = 'completed'` 대상 `ROUND(CAST(refund_amount_krw AS NUMERIC) / NUMERIC '1.1', 0, 'ROUND_HALF_AWAY_FROM_ZERO')` (`refund_amount_krw = item_gross_krw - item_company_coupon_krw`는 부가가치세법 제29조 제5항 제2호 환입 대상 판매자 귀속 매출 취소 기준액이며, `naver_smartstore` 플랫폼 쿠폰은 반품 시 플랫폼이 회수하므로 고객 환불액 + 플랫폼 회수분 합계와 일치합니다. `completed_date`는 `completed`일 때만 non-null).
+  - 반품완료월 확정 차감은 구오글스토어 사내 관리회계 및 부가가치세 수정세금계산서 발급 시점 기준이며, 법정 K-IFRS 1115 재무제표 결산 시에는 판매 시점 기말 반품충당부채(Refund Liability)와 대응 반품회수자산(Right-of-Return Asset)을 별도 추정·계상합니다.
+- **월 순매출 (3-CTE `UNION ALL`)**: 주문월 GMV CTE(`ordered_at`), 구매확정월 인식 매출 CTE(`confirmed_at`), 반품완료월 차감 CTE(`completed_date`)를 `(revenue_month, channel_id, category_l1)`로 각각 집계한 뒤 `UNION ALL` + `GROUP BY`로 합산합니다(`구매확정월 인식 매출 - 반품완료월 차감 매출`).
 
 ## 3. Non-additive 지표 및 저카디널리티 Enum 규칙
-- `mart_retail_net_revenue_monthly.distinct_customers`는 주문월 구매확정 고객 기준 Non-additive 지표(반품 CTE에서는 `NULL`)이므로, 채널·카테고리 간 단순 `SUM(distinct_customers)` 합산을 금지합니다. 전사/상위 그레인 순고객 수는 원천 `deduped_orders JOIN raw_order_items`에서 `COUNT(DISTINCT customer_id)`로 재집계해야 합니다.
+- `mart_retail_net_revenue_monthly.distinct_customers`는 구매확정월(`confirmed_at` KST) 구매확정 고객 CTE에서만 산출(GMV·반품 CTE에서는 `NULL`)되므로, 채널·카테고리 간 단순 `SUM(distinct_customers)` 합산을 금지합니다. 전사/상위 그레인 순고객 수는 원천 `deduped_orders JOIN raw_order_items`에서 `confirmed_at` KST 월 필터 후 `COUNT(DISTINCT customer_id)`로 재집계해야 합니다.
 - 공식 소문자 Enum 값:
   - `channel_type`: `own_app`, `naver_smartstore`, `offline_store`
   - `category_l1`: `electronics`, `living`, `beauty`

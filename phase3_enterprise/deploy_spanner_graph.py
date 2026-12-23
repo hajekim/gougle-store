@@ -27,8 +27,12 @@ COMPONENT_METADATA: dict[str, tuple[str, str, str]] = {
     "COMP-GAN-100": ("GaN Power Module 100W", "SUP-OEM-01", "LOT-2026-08-GAN100"),
     "COMP-OLED-S3": ("AMOLED Display Panel S3", "SUP-OEM-02", "LOT-2026-08-OLED"),
     "COMP-SW-K1": ("Tactile Switch Array K1", "SUP-SUB-01", "LOT-2026-08-SWK1"),
-    "COMP-NONE": ("No Shared Component", "SUP-HOLD-01", "LOT-NONE"),
 }
+
+
+def _parse_optional_timestamp(raw: str) -> datetime | None:
+    cleaned = raw.strip()
+    return _parse_timestamp(cleaned) if cleaned else None
 
 
 def _read_csv_rows(path: Path) -> list[dict[str, str]]:
@@ -63,13 +67,40 @@ def _upsert_in_batches(
     return len(values)
 
 
+def _topological_sort_suppliers(raw_suppliers: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Order suppliers breadth-first from roots so parent rows always precede children across batches."""
+    by_id: dict[str, dict[str, str]] = {r["supplier_id"].strip(): r for r in raw_suppliers}
+    children: dict[str, list[str]] = {}
+    roots: list[str] = []
+    for sid, row in sorted(by_id.items()):
+        parent_id = row["parent_supplier_id"].strip()
+        if not parent_id or parent_id not in by_id:
+            roots.append(sid)
+        else:
+            children.setdefault(parent_id, []).append(sid)
+
+    ordered: list[dict[str, str]] = []
+    visited: set[str] = set()
+    queue = list(roots)
+    while queue:
+        curr = queue.pop(0)
+        if curr in visited:
+            continue
+        visited.add(curr)
+        ordered.append(by_id[curr])
+        for child_id in sorted(children.get(curr, [])):
+            if child_id not in visited:
+                queue.append(child_id)
+    for sid in sorted(by_id):
+        if sid not in visited:
+            ordered.append(by_id[sid])
+    return ordered
+
+
 def build_spanner_table_rows(csv_dir: Path = DEFAULT_CSV_DIR) -> dict[str, tuple[list[str], list[list[Any]]]]:
     """Transform Phase 1 CSVs into FK-ordered Spanner table payloads."""
     raw_suppliers = _read_csv_rows(csv_dir / "raw_suppliers.csv")
-    suppliers_sorted = sorted(
-        raw_suppliers,
-        key=lambda r: (0 if not r["parent_supplier_id"].strip() else 1, r["supplier_id"]),
-    )
+    suppliers_sorted = _topological_sort_suppliers(raw_suppliers)
     supplier_rows: list[list[Any]] = []
     hierarchy_rows: list[list[Any]] = []
     for row in suppliers_sorted:
@@ -89,22 +120,26 @@ def build_spanner_table_rows(csv_dir: Path = DEFAULT_CSV_DIR) -> dict[str, tuple
     raw_products = _read_csv_rows(csv_dir / "raw_products.csv")
     component_first_supplier: dict[str, str] = {}
     product_rows: list[list[Any]] = []
+    product_component_rows: list[list[Any]] = []
     for row in raw_products:
-        comp_id = row.get("shared_component_id", "COMP-NONE").strip() or "COMP-NONE"
+        raw_comp = row.get("shared_component_id", "").strip()
+        comp_ids = [c.strip() for c in raw_comp.split(",") if c.strip() and c.strip() != "COMP-NONE"]
         sup_id = row["supplier_id"].strip()
-        component_first_supplier.setdefault(comp_id, sup_id)
+        sku_id = row["sku_id"].strip()
         product_rows.append(
             [
-                row["sku_id"].strip(),
+                sku_id,
                 sup_id,
                 row["product_name"].strip(),
                 row["category_l1"].strip(),
                 row["category_l2"].strip(),
                 int(row["list_price_krw"]),
                 int(row["cost_krw"]),
-                comp_id,
             ]
         )
+        for comp_id in comp_ids:
+            component_first_supplier.setdefault(comp_id, sup_id)
+            product_component_rows.append([sku_id, comp_id, "primary_bom"])
 
     component_rows: list[list[Any]] = []
     for comp_id in sorted(component_first_supplier):
@@ -156,6 +191,7 @@ def build_spanner_table_rows(csv_dir: Path = DEFAULT_CSV_DIR) -> dict[str, tuple
             int(row["item_company_coupon_krw"]),
             int(row["item_platform_coupon_krw"]),
             row["item_status"].strip(),
+            _parse_optional_timestamp(row.get("confirmed_at", "")),
         ]
         for row in _read_csv_rows(csv_dir / "raw_order_items.csv")
     ]
@@ -200,9 +236,12 @@ def build_spanner_table_rows(csv_dir: Path = DEFAULT_CSV_DIR) -> dict[str, tuple
                 "category_l2",
                 "list_price_krw",
                 "cost_krw",
-                "shared_component_id",
             ],
             product_rows,
+        ),
+        "ProductComponents": (
+            ["sku_id", "component_id", "component_role"],
+            product_component_rows,
         ),
         "Customers": (
             ["customer_id", "membership_tier", "region", "is_internal_test", "joined_at"],
@@ -235,6 +274,7 @@ def build_spanner_table_rows(csv_dir: Path = DEFAULT_CSV_DIR) -> dict[str, tuple
                 "item_company_coupon_krw",
                 "item_platform_coupon_krw",
                 "item_status",
+                "confirmed_at",
             ],
             order_item_rows,
         ),
@@ -270,11 +310,24 @@ def load_csvs_to_spanner(database: Any, csv_dir: Path = DEFAULT_CSV_DIR) -> dict
 def execute_blast_radius_gql(
     database: Any,
     gql_path: Path = DEFAULT_GQL_PATH,
+    *,
+    kst_month: str = "2026-08",
 ) -> list[dict[str, Any]]:
-    """Execute spanner_blast_radius.gql directly against live Cloud Spanner."""
+    """Execute parameterized spanner_blast_radius.gql directly against live Cloud Spanner."""
+    from google.cloud.spanner_v1 import param_types
+    from phase3_enterprise.spanner_live import _kst_month_utc_bounds
+
     gql = gql_path.read_text(encoding="utf-8")
+    start_utc, end_utc = _kst_month_utc_bounds(kst_month)
     with database.snapshot() as snapshot:
-        results = snapshot.execute_sql(gql)
+        results = snapshot.execute_sql(
+            gql,
+            params={"start_utc": start_utc, "end_utc": end_utc},
+            param_types={
+                "start_utc": param_types.TIMESTAMP,
+                "end_utc": param_types.TIMESTAMP,
+            },
+        )
         rows = list(results)
         field_names = [field.name for field in results.metadata.row_type.fields]
     return [dict(zip(field_names, row, strict=True)) for row in rows]

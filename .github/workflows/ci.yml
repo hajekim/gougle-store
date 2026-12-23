@@ -26,7 +26,7 @@ jobs:
       - name: Generate deterministic Phase 1 dataset
         run: .venv/bin/python phase1_data/generate_data.py --out-dir generated
 
-      - name: Build mart and run 86 dbt data tests on DuckDB
+      - name: Build mart and run 85 dbt data tests on DuckDB (86 build nodes)
         run: .venv/bin/dbt build --project-dir dbt_project --profiles-dir dbt_project --target duckdb
 
       - name: Validate OKF v0.3 bundle and emit manifest

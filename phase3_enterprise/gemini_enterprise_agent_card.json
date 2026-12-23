@@ -63,7 +63,7 @@
     {
       "id": "retail_analytics",
       "name": "Korean Retail Analytics",
-      "description": "Answer GMV and Net Recognized Revenue questions following Korean VAT Act Art. 29(5), KST monthly boundaries, and PG webhook deduplication.",
+      "description": "Answer GMV and Net Recognized Revenue questions following Korean VAT Act Art. 29(3)/29(5)/29(7)/30, KST monthly boundaries, and PG webhook deduplication.",
       "tags": [
         "bigquery",
         "agents-schema",

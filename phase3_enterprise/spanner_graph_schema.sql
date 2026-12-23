@@ -37,12 +37,19 @@ CREATE TABLE Products (
   category_l2 STRING(64) NOT NULL,
   list_price_krw INT64 NOT NULL,
   cost_krw INT64 NOT NULL,
-  shared_component_id STRING(64) NOT NULL,
   CONSTRAINT fk_products_supplier
-    FOREIGN KEY (supplier_id) REFERENCES Suppliers (supplier_id),
-  CONSTRAINT fk_products_component
-    FOREIGN KEY (shared_component_id) REFERENCES SharedComponents (component_id)
+    FOREIGN KEY (supplier_id) REFERENCES Suppliers (supplier_id)
 ) PRIMARY KEY (sku_id);
+
+CREATE TABLE ProductComponents (
+  sku_id STRING(64) NOT NULL,
+  component_id STRING(64) NOT NULL,
+  component_role STRING(64) NOT NULL DEFAULT ('primary_bom'),
+  CONSTRAINT fk_prod_comp_sku
+    FOREIGN KEY (sku_id) REFERENCES Products (sku_id),
+  CONSTRAINT fk_prod_comp_component
+    FOREIGN KEY (component_id) REFERENCES SharedComponents (component_id)
+) PRIMARY KEY (sku_id, component_id);
 
 CREATE TABLE Customers (
   customer_id STRING(64) NOT NULL,
@@ -78,6 +85,7 @@ CREATE TABLE OrderItems (
   item_company_coupon_krw INT64 NOT NULL,
   item_platform_coupon_krw INT64 NOT NULL,
   item_status STRING(32) NOT NULL,
+  confirmed_at TIMESTAMP,
   CONSTRAINT fk_order_items_order
     FOREIGN KEY (order_id) REFERENCES Orders (order_id),
   CONSTRAINT fk_order_items_sku
@@ -116,15 +124,23 @@ CREATE TABLE ActionProposals (
   evidence_query_id STRING(128) NOT NULL,
   policy_ref STRING(256) NOT NULL DEFAULT (''),
   trace_id STRING(128) NOT NULL DEFAULT (''),
-  status STRING(32) NOT NULL,
+  status STRING(32) NOT NULL DEFAULT ('PENDING_APPROVAL'),
   proposed_by STRING(128) NOT NULL,
   approver STRING(128),
   execution_receipt STRING(128),
   created_at TIMESTAMP NOT NULL OPTIONS (allow_commit_timestamp = true),
   decided_at TIMESTAMP,
   executed_at TIMESTAMP,
+  execution_lease_until TIMESTAMP,
+  attempt_token STRING(64),
+  CONSTRAINT ck_action_type
+    CHECK (action_type IN ('SETTLEMENT_HOLD', 'VIP_COUPON')),
   CONSTRAINT ck_action_status
-    CHECK (status IN ('PENDING_APPROVAL', 'APPROVED_EXECUTED', 'REJECTED'))
+    CHECK (status IN ('PENDING_APPROVAL', 'APPROVED_EXECUTING', 'APPROVED_EXECUTED', 'REJECTED')),
+  CONSTRAINT ck_action_approver_required
+    CHECK (status = 'PENDING_APPROVAL' OR approver IS NOT NULL),
+  CONSTRAINT ck_action_receipt_required
+    CHECK (status != 'APPROVED_EXECUTED' OR execution_receipt IS NOT NULL)
 ) PRIMARY KEY (proposal_id);
 
 CREATE UNIQUE INDEX idx_action_proposals_idempotency
@@ -165,10 +181,10 @@ CREATE PROPERTY GRAPH GuogleStoreSupplyGraph
       SOURCE KEY (sku_id) REFERENCES Products (sku_id)
       DESTINATION KEY (supplier_id) REFERENCES Suppliers (supplier_id)
       LABEL SUPPLIED_BY,
-    Products AS ProductUsesComponent
-      KEY (sku_id)
+    ProductComponents
+      KEY (sku_id, component_id)
       SOURCE KEY (sku_id) REFERENCES Products (sku_id)
-      DESTINATION KEY (shared_component_id) REFERENCES SharedComponents (component_id)
+      DESTINATION KEY (component_id) REFERENCES SharedComponents (component_id)
       LABEL USES_COMPONENT,
     SharedComponents AS ComponentSuppliedBy
       KEY (component_id)

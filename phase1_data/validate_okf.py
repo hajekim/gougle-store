@@ -7,7 +7,7 @@ import json
 import re
 import sys
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +16,7 @@ import yaml
 VALID_STATUSES = {"draft", "stable", "deprecated"}
 VALID_TRUST_TIERS = {"human-reviewed", "machine-confirmed", "unverified"}
 VALID_ACTOR_PREFIXES = ("human:", "agent:", "process:", "team:")
-FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n?(.*)\Z", re.DOTALL)
+FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?(.*)\Z", re.DOTALL)
 FOOTNOTE_DEF_RE = re.compile(r"^\[\^([^\]]+)\]:", re.MULTILINE)
 FOOTNOTE_REF_RE = re.compile(r"\[\^([^\]]+)\](?!:)")
 LOG_DATE_HEADING_RE = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2})\b", re.MULTILINE)
@@ -35,15 +35,21 @@ def _parse_iso_dt(value: Any, field_name: str, rel_path: str, errors: list[str])
     if value is None:
         return None
     if isinstance(value, datetime):
-        return value
+        return (
+            value.astimezone(timezone.utc)
+            if value.tzinfo is not None
+            else value.replace(tzinfo=timezone.utc)
+        )
     if isinstance(value, date):
-        return datetime(value.year, value.month, value.day)
+        return datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
     if not isinstance(value, str):
         errors.append(f"{rel_path}: {field_name} must be an ISO-8601 string.")
         return None
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return parsed.replace(tzinfo=None)
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
     except ValueError:
         errors.append(f"{rel_path}: invalid ISO-8601 timestamp in {field_name}: {value!r}")
         return None
@@ -253,15 +259,16 @@ def validate_okf_bundle(
 
         raw_lob_scope = fm.get("lob_scope")
         lob_scope: list[str] = []
-        if raw_lob_scope is not None:
-            if not isinstance(raw_lob_scope, list) or not all(
-                isinstance(item, str) and item.strip() for item in raw_lob_scope
-            ):
-                errors.append(
-                    f"{rel_path}: lob_scope must be a list of non-empty strings, got {raw_lob_scope!r}."
-                )
-            else:
-                lob_scope = [item.strip() for item in raw_lob_scope]
+        if (
+            not isinstance(raw_lob_scope, list)
+            or len(raw_lob_scope) == 0
+            or not all(isinstance(item, str) and item.strip() for item in raw_lob_scope)
+        ):
+            errors.append(
+                f"{rel_path}: lob_scope must be a non-empty list of non-empty strings, got {raw_lob_scope!r}."
+            )
+        else:
+            lob_scope = [item.strip() for item in raw_lob_scope]
 
         uris = sorted(set(BIGQUERY_URI_RE.findall(raw_text)))
         documents.append(
@@ -273,8 +280,16 @@ def validate_okf_bundle(
                 "superseded_by": superseded_by,
                 "stale_after": stale_date.isoformat() if stale_date else None,
                 "is_stale": bool(stale_date is not None and stale_date < ref_day),
-                "generated_at": str(generated.get("at")) if isinstance(generated, dict) else None,
-                "verified_at": str(verified.get("at")) if isinstance(verified, dict) else None,
+                "generated_at": (
+                    str(generated.get("at"))
+                    if isinstance(generated, dict) and generated.get("at") is not None
+                    else None
+                ),
+                "verified_at": (
+                    str(verified.get("at"))
+                    if isinstance(verified, dict) and verified.get("at") is not None
+                    else None
+                ),
                 "verified_by": verified_by,
                 "lob_scope": lob_scope,
                 "tags": fm.get("tags", []),
@@ -314,9 +329,20 @@ def main() -> None:
         default=None,
         help="Optional output path for static okf_manifest.json.",
     )
+    parser.add_argument(
+        "--reference-date",
+        type=str,
+        default="",
+        help="Optional ISO YYYY-MM-DD reference date for deterministic stale_after evaluation (defaults to today).",
+    )
     args = parser.parse_args()
 
-    result = validate_okf_bundle(args.bundle_dir, require_all_tiers=args.require_all_tiers)
+    ref_date = date.fromisoformat(args.reference_date) if args.reference_date.strip() else None
+    result = validate_okf_bundle(
+        args.bundle_dir,
+        require_all_tiers=args.require_all_tiers,
+        reference_date=ref_date,
+    )
     if result.errors:
         for err in result.errors:
             sys.stderr.write(f"ERROR: {err}\n")

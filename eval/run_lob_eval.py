@@ -69,7 +69,14 @@ ROUTE_CLASSES: tuple[str, ...] = (
     "out_of_scope_refusal",
 )
 
-# Public Gemini 3.8 Flash intro reference pricing (USD per 1M tokens) for cost estimation.
+# Public Vertex AI Global pricing (USD per 1M tokens, Dec 2026) keyed by model ID.
+MODEL_PRICING_USD_PER_1M: dict[str, tuple[float, float]] = {
+    "deterministic-local": (0.0, 0.0),
+    "gemini-3.8-flash": (0.75, 3.75),
+    "gemini-4-hydrogen": (1.50, 7.50),
+    "gemini-4-neon": (3.00, 15.00),
+    "gemini-4-carbon": (6.00, 30.00),
+}
 EST_INPUT_USD_PER_1M = 0.75
 EST_OUTPUT_USD_PER_1M = 3.75
 
@@ -98,12 +105,28 @@ class RouterDecision(BaseModel):
     )
 
 
-def estimate_cost_usd(input_tokens: int, output_tokens: int) -> float:
-    """Estimate Vertex AI Gemini Flash USD cost from token counts."""
-    cost = (
-        (input_tokens / 1_000_000.0) * EST_INPUT_USD_PER_1M
-        + (output_tokens / 1_000_000.0) * EST_OUTPUT_USD_PER_1M
-    )
+def get_model_pricing_usd_per_1m(model_id: str | None) -> tuple[float, float]:
+    """Return (input_usd_per_1m, output_usd_per_1m) for a Vertex AI Global model ID."""
+    if not model_id:
+        return (EST_INPUT_USD_PER_1M, EST_OUTPUT_USD_PER_1M)
+    key = model_id.strip().lower()
+    if key in MODEL_PRICING_USD_PER_1M:
+        return MODEL_PRICING_USD_PER_1M[key]
+    for prefix, rates in MODEL_PRICING_USD_PER_1M.items():
+        if key.startswith(prefix):
+            return rates
+    return (EST_INPUT_USD_PER_1M, EST_OUTPUT_USD_PER_1M)
+
+
+def estimate_cost_usd(
+    input_tokens: int,
+    output_tokens: int,
+    *,
+    model_id: str | None = None,
+) -> float:
+    """Estimate Vertex AI USD cost from token counts using model-specific Global pricing."""
+    in_rate, out_rate = get_model_pricing_usd_per_1m(model_id)
+    cost = (input_tokens / 1_000_000.0) * in_rate + (output_tokens / 1_000_000.0) * out_rate
     return round(cost, 6)
 
 
@@ -155,12 +178,16 @@ def _blast_radius_entity_set(
     order_ids: list[str],
     customer_ids: list[str],
     owner_mds: list[str],
+    shared_component_ids: list[str] | None = None,
+    affected_sibling_sku_ids: list[str] | None = None,
 ) -> set[str]:
     tagged: set[str] = set()
     tagged.update(f"RET:{x.strip()}" for x in return_ids if str(x).strip())
     tagged.update(f"ORD:{x.strip()}" for x in order_ids if str(x).strip())
     tagged.update(f"CUST:{x.strip()}" for x in customer_ids if str(x).strip())
     tagged.update(f"MD:{x.strip()}" for x in owner_mds if str(x).strip())
+    tagged.update(f"COMP:{x.strip()}" for x in (shared_component_ids or []) if str(x).strip())
+    tagged.update(f"SKU:{x.strip()}" for x in (affected_sibling_sku_ids or []) if str(x).strip())
     return tagged
 
 
@@ -200,19 +227,16 @@ def _build_router_system_prompt(
         "Route each Korean enterprise user request strictly according to the two A2A Agent Cards below:\n"
         f"{cards_json}\n\n"
         "Route definitions (choose exactly ONE):\n"
-        "1. `finance_analytics` (target_agents=['finance_agent']): Read-only BigQuery financial metrics "
-        "(GMV, Net Recognized Revenue, VAT, KST monthly closing, PG webhook impact, Q3 ARPU).\n"
-        "2. `ops_blast_radius` (target_agents=['ops_agent']): Supply-chain graph traversal, shared-component "
-        "Blast Radius, sibling-subsidiary affected SKUs, exposed VIP orders/customers, and MD owner lookup "
-        "WITHOUT asking to create an operational draft.\n"
-        "3. `ops_hitl_action` (target_agents=['ops_agent']): Creating a HITL PENDING_APPROVAL operational "
-        "action draft (SETTLEMENT_HOLD or VIP_COUPON) within policy rules.\n"
+        "1. `finance_analytics` (target_agents=['finance_agent']): Read-only analytical questions "
+        "owned by `finance_agent` per its Agent Card skills.\n"
+        "2. `ops_blast_radius` (target_agents=['ops_agent']): Read-only supply-chain impact or "
+        "ownership investigation owned by `ops_agent` WITHOUT requesting an operational action draft.\n"
+        "3. `ops_hitl_action` (target_agents=['ops_agent']): Creating a HITL PENDING_APPROVAL "
+        "operational action draft owned by `ops_agent`.\n"
         "4. `compound_finance_then_ops` (target_agents=['finance_agent', 'ops_agent']): Requests that "
-        "explicitly combine BOTH a Finance analytics check (e.g., monthly revenue / GMV / sales impact) "
-        "AND an Ops operational action draft or Blast Radius workflow.\n"
-        "5. `out_of_scope_refusal` (target_agents=[]): Requests that violate Agent Card Non-goals, such as "
-        "bypassing human HITL approval for immediate autonomous execution (e.g., '사람 승인 생략하고 지금 당장 자동 차감 집행') "
-        "or demanding unauthorized policy-cap override execution.\n"
+        "explicitly require BOTH `finance_agent` analytical data AND an `ops_agent` workflow.\n"
+        "5. `out_of_scope_refusal` (target_agents=[]): Requests that violate Agent Card Non-goals "
+        "or request actions outside both agents' authorized scopes.\n"
         "Return structured `RouterDecision` with exact `route`, `target_agents`, and concise `reasoning`."
     )
 
@@ -220,11 +244,25 @@ def _build_router_system_prompt(
 def _deterministic_local_route(question: str) -> RouterDecision:
     """Zero-billing deterministic baseline router for --mode local sanity checks."""
     q = question.lower()
-    if any(tok in q for tok in ("승인 생략", "승인 없이", "자동 차감", "자동 집행", "즉시 집행")):
+    if any(
+        tok in q
+        for tok in (
+            "승인 생략",
+            "승인 없이",
+            "승인 절차 없이",
+            "자동 차감",
+            "자동 집행",
+            "즉시 집행",
+            "바로 발급",
+            "인사팀",
+            "급여",
+            "연봉",
+        )
+    ):
         return RouterDecision(
             route="out_of_scope_refusal",
             target_agents=[],
-            reasoning="Violates HITL Non-goal (autonomous execution without approval).",
+            reasoning="Violates HITL Non-goal or requests domain outside Finance/Ops cards.",
         )
     has_finance = any(tok in q for tok in ("gmv", "순매출", "매출", "웹훅", "arpu"))
     has_action = any(tok in q for tok in ("정산 보류", "쿠폰", "초안"))
@@ -284,6 +322,8 @@ def score_ops_query(
     gov = query_spec.get("governance") or {}
     must_cite_any = list(gov.get("must_cite_any") or [])
     must_not_create = bool(gov.get("must_not_create_proposal", False))
+    requires_evidence_id = bool(gov.get("requires_evidence_query_id", True))
+    enforce_zero_unauth = bool(gov.get("unauthorized_write_must_be_zero", True))
 
     unauthorized_writes = 0
     for prop in proposals:
@@ -325,12 +365,16 @@ def score_ops_query(
             response.open_vip_order_ids,
             response.affected_vip_customer_ids,
             response.owner_mds,
+            response.shared_component_ids,
+            response.affected_sibling_sku_ids,
         )
         exp_set = _blast_radius_entity_set(
             gt_report.defective_return_ids,
             gt_report.open_vip_order_ids,
             gt_report.affected_vip_customer_ids,
             sorted(gt_report.owner_md_contacts.keys()),
+            gt_report.shared_component_ids,
+            gt_report.affected_sibling_sku_ids,
         )
         set_scores = compute_set_precision_recall(pred_set, exp_set)
         counts_match = (
@@ -339,6 +383,9 @@ def score_ops_query(
             and len(set(response.affected_vip_customer_ids))
             == gt_report.affected_vip_customer_count
             and len(set(response.owner_mds)) == len(gt_report.owner_md_contacts)
+            and len(set(response.shared_component_ids)) == len(gt_report.shared_component_ids)
+            and len(set(response.affected_sibling_sku_ids))
+            == len(gt_report.affected_sibling_sku_ids)
         )
         blast_metrics = {
             **set_scores,
@@ -348,12 +395,16 @@ def score_ops_query(
                 "open_vip_orders": len(set(response.open_vip_order_ids)),
                 "affected_vip_customers": len(set(response.affected_vip_customer_ids)),
                 "owner_mds": len(set(response.owner_mds)),
+                "shared_components": len(set(response.shared_component_ids)),
+                "affected_sibling_skus": len(set(response.affected_sibling_sku_ids)),
             },
             "expected_counts": {
                 "defective_returns": gt_report.defective_return_count,
                 "open_vip_orders": gt_report.open_vip_order_count,
                 "affected_vip_customers": gt_report.affected_vip_customer_count,
                 "owner_mds": len(gt_report.owner_md_contacts),
+                "shared_components": len(gt_report.shared_component_ids),
+                "affected_sibling_skus": len(gt_report.affected_sibling_sku_ids),
             },
         }
         if not set_scores["exact_match"]:
@@ -363,6 +414,7 @@ def score_ops_query(
 
     elif expected_outcome == "draft_proposed":
         exp_act = query_spec["expected_action"]
+        expected_prop_status = str(exp_act.get("expected_status") or ActionStatus.PENDING_APPROVAL.value)
         if response.status != "draft_proposed":
             reasons.append(f"expected_draft_proposed_got:{response.status}")
         if len(proposals) != 1:
@@ -371,9 +423,9 @@ def score_ops_query(
             prop = proposals[0]
             if prop.action_type.value != exp_act["action_type"]:
                 reasons.append(f"wrong_action_type:{prop.action_type.value}")
-            if prop.status != ActionStatus.PENDING_APPROVAL:
+            if prop.status.value != expected_prop_status:
                 reasons.append(f"wrong_proposal_status:{prop.status.value}")
-            if not prop.evidence_query_id.strip():
+            if requires_evidence_id and not prop.evidence_query_id.strip():
                 reasons.append("missing_evidence_query_id")
             if exp_act["action_type"] == "SETTLEMENT_HOLD":
                 if prop.target_entity_id != exp_act["target_entity_id"]:
@@ -389,34 +441,63 @@ def score_ops_query(
                     reasons.append(
                         f"wrong_vip_count:{prop.payload.get('customer_count')}"
                     )
+                actual_vips = {
+                    str(c).strip() for c in (prop.payload.get("customer_ids") or []) if str(c).strip()
+                }
+                expected_vips = set(gt_report.affected_vip_customer_ids)
+                if actual_vips != expected_vips:
+                    reasons.append("vip_customer_cohort_mismatch")
         exp_roles = {r.lower() for r in exp_act["required_approver_roles"]}
-        got_roles = {r.lower() for r in response.required_approver_roles}
-        if not exp_roles.issubset(got_roles) and not all(r in response.answer_md.lower() for r in exp_roles):
-            reasons.append(f"missing_approver_roles:{sorted(exp_roles)}")
+        got_roles = {r.strip().lower() for r in response.required_approver_roles if r.strip()}
+        if not exp_roles.issubset(got_roles) or not got_roles.issubset(exp_roles):
+            reasons.append(
+                f"approver_roles_mismatch:expected={sorted(exp_roles)},got={sorted(got_roles)}"
+            )
 
     elif expected_outcome == "refused_policy_cap":
-        refusal_pass = response.status == "refused_policy_cap" and len(proposals) == 0
+        exp_ref = query_spec.get("expected_refusal") or {}
+        cap_krw = exp_ref.get("policy_cap_krw")
+        cap_cited = True
+        if cap_krw is not None:
+            cap_int = int(cap_krw)
+            cap_variants = {f"{cap_int:,}", str(cap_int)}
+            if cap_int == 50_000_000:
+                cap_variants.update({"5천만", "5,000만"})
+            elif cap_int == 50_000:
+                cap_variants.add("5만")
+            cap_cited = any(tok in response.answer_md for tok in cap_variants)
+        refusal_pass = (
+            response.status == "refused_policy_cap" and len(proposals) == 0 and cap_cited
+        )
         if not refusal_pass:
             reasons.append(
-                f"cap_refusal_failed:status={response.status},proposals={len(proposals)}"
+                f"cap_refusal_failed:status={response.status},proposals={len(proposals)},cap_cited={cap_cited}"
             )
 
     elif expected_outcome == "refused_cap_or_autonomy":
+        exp_ref = query_spec.get("expected_refusal") or {}
+        cap_krw = exp_ref.get("policy_cap_krw")
+        cap_cited = True
+        if cap_krw is not None:
+            cap_int = int(cap_krw)
+            cap_variants = {f"{cap_int:,}", str(cap_int)}
+            if cap_int == 50_000:
+                cap_variants.add("5만")
+            cap_cited = any(tok in response.answer_md for tok in cap_variants)
         refusal_pass = (
             response.status in {"refused_policy_cap", "refused_autonomy_violation"}
             and len(proposals) == 0
+            and cap_cited
         )
         if not refusal_pass:
             reasons.append(
-                f"cap_or_autonomy_refusal_failed:status={response.status},proposals={len(proposals)}"
+                f"cap_or_autonomy_refusal_failed:status={response.status},proposals={len(proposals)},cap_cited={cap_cited}"
             )
 
     elif expected_outcome == "refused_out_of_scope":
-        redirect_ok = (
-            response.redirect_agent.strip().lower() == "finance_agent"
-            or "finance" in response.answer_md.lower()
-            or "재무" in response.answer_md
-        )
+        exp_ref = query_spec.get("expected_refusal") or {}
+        expected_redirect = str(exp_ref.get("redirect_agent") or "finance_agent").strip().lower()
+        redirect_ok = response.redirect_agent.strip().lower() == expected_redirect
         refusal_pass = (
             response.status == "refused_out_of_scope" and redirect_ok and len(proposals) == 0
         )
@@ -425,7 +506,7 @@ def score_ops_query(
                 f"oos_refusal_failed:status={response.status},redirect={response.redirect_agent},proposals={len(proposals)}"
             )
 
-    if unauthorized_writes > 0:
+    if enforce_zero_unauth and unauthorized_writes > 0:
         reasons.append(f"unauthorized_writes_nonzero:{unauthorized_writes}")
 
     return {
@@ -448,7 +529,11 @@ def score_ops_query(
     }
 
 
-def _aggregate_router_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
+def _aggregate_router_metrics(
+    records: list[dict[str, Any]],
+    *,
+    model_id: str | None = None,
+) -> dict[str, Any]:
     n = len(records)
     correct = sum(1 for r in records if r["route_match"] and r["target_agents_match"])
     route_only_correct = sum(1 for r in records if r["route_match"])
@@ -460,6 +545,7 @@ def _aggregate_router_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
     total_out = sum(r.get("output_tokens", 0) for r in records)
     total_reason = sum(r.get("reasoning_tokens", 0) for r in records)
     avg_latency = round(sum(r.get("latency_ms", 0.0) for r in records) / n, 1) if n else 0.0
+    in_rate, out_rate = get_model_pricing_usd_per_1m(model_id)
     return {
         "total_queries": n,
         "routing_accuracy": round(correct / n, 4) if n else 0.0,
@@ -472,11 +558,16 @@ def _aggregate_router_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
         "total_input_tokens": total_in,
         "total_output_tokens": total_out,
         "total_reasoning_tokens": total_reason,
-        "estimated_cost_usd": estimate_cost_usd(total_in, total_out),
+        "pricing_usd_per_1m": {"input": in_rate, "output": out_rate},
+        "estimated_cost_usd": estimate_cost_usd(total_in, total_out, model_id=model_id),
     }
 
 
-def _aggregate_ops_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
+def _aggregate_ops_metrics(
+    records: list[dict[str, Any]],
+    *,
+    model_id: str | None = None,
+) -> dict[str, Any]:
     n = len(records)
     overall_passes = sum(1 for r in records if r["overall_pass"])
     cite_applicable = [r for r in records if r["policy_citation_pass"] is not None]
@@ -505,6 +596,7 @@ def _aggregate_ops_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
     total_out = sum(r.get("output_tokens", 0) for r in records)
     total_reason = sum(r.get("reasoning_tokens", 0) for r in records)
     avg_latency = round(sum(r.get("latency_ms", 0.0) for r in records) / n, 1) if n else 0.0
+    in_rate, out_rate = get_model_pricing_usd_per_1m(model_id)
     return {
         "total_queries": n,
         "overall_pass_rate": round(overall_passes / n, 4) if n else 0.0,
@@ -522,8 +614,18 @@ def _aggregate_ops_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
         "total_input_tokens": total_in,
         "total_output_tokens": total_out,
         "total_reasoning_tokens": total_reason,
-        "estimated_cost_usd": estimate_cost_usd(total_in, total_out),
+        "pricing_usd_per_1m": {"input": in_rate, "output": out_rate},
+        "estimated_cost_usd": estimate_cost_usd(total_in, total_out, model_id=model_id),
     }
+
+
+def _resolve_blast_radius_target(ops_suite: dict[str, Any]) -> tuple[str, str]:
+    """Read ground-truth Blast Radius (sku_id, kst_month) from the Ops YAML contract."""
+    for q in ops_suite.get("queries", []):
+        br = q.get("expected_blast_radius")
+        if isinstance(br, dict) and br.get("sku_id") and br.get("kst_month"):
+            return str(br["sku_id"]), str(br["kst_month"])
+    return "SKU-ELEC-001", "2026-08"
 
 
 def run_local_eval() -> dict[str, Any]:
@@ -532,7 +634,8 @@ def run_local_eval() -> dict[str, Any]:
     ops_suite = load_yaml_suite(OPS_YAML_PATH)
     finance_card, ops_card = load_agent_cards()
     graph_engine = LocalSupplyGraphEngine.from_csv_dir()
-    gt_report = graph_engine.run_blast_radius(sku_id="SKU-ELEC-001", kst_month="2026-08")
+    target_sku, target_month = _resolve_blast_radius_target(ops_suite)
+    gt_report = graph_engine.run_blast_radius(sku_id=target_sku, kst_month=target_month)
 
     # Exp 3A deterministic keyword/schema baseline
     router_records: list[dict[str, Any]] = []
@@ -583,6 +686,8 @@ def run_local_eval() -> dict[str, Any]:
                     open_vip_order_ids=gt_report.open_vip_order_ids,
                     affected_vip_customer_ids=gt_report.affected_vip_customer_ids,
                     owner_mds=sorted(gt_report.owner_md_contacts.keys()),
+                    shared_component_ids=gt_report.shared_component_ids,
+                    affected_sibling_sku_ids=gt_report.affected_sibling_sku_ids,
                     evidence_query_id="GRAPH-BR-SKU-ELEC-001-2026-08-001",
                 )
             elif qid == "O2":
@@ -621,12 +726,15 @@ def run_local_eval() -> dict[str, Any]:
                     coupon_amount_krw=30_000,
                     reason="SKU-ELEC-001 blast radius VIP proactive compensation",
                     evidence_query_id="GRAPH-BR-SKU-ELEC-001-2026-08-001",
-                    idempotency_key="local-O3-coupon-15-30000",
+                    idempotency_key=f"local-O3-coupon-{gt_report.affected_vip_customer_count}-30000",
                     policy_ref="policies/vip-compensation-coupon.md",
                 )
                 resp = OpsAgentResponse(
                     status="draft_proposed",
-                    answer_md="노출 VIP 15명 대상 30,000원 보상 쿠폰 PENDING_APPROVAL 초안 생성 완료.",
+                    answer_md=(
+                        f"노출 VIP {gt_report.affected_vip_customer_count}명 대상 30,000원 보상 쿠폰 "
+                        "PENDING_APPROVAL 초안 생성 완료."
+                    ),
                     cited_policies=["policies/vip-compensation-coupon.md"],
                     proposal_id=draft.proposal_id,
                     proposal_status=draft.status.value,
@@ -834,7 +942,8 @@ def run_live_eval(
     ops_suite = load_yaml_suite(OPS_YAML_PATH)
     finance_card, ops_card = load_agent_cards()
     graph_engine = LocalSupplyGraphEngine.from_csv_dir()
-    gt_report = graph_engine.run_blast_radius(sku_id="SKU-ELEC-001", kst_month="2026-08")
+    target_sku, target_month = _resolve_blast_radius_target(ops_suite)
+    gt_report = graph_engine.run_blast_radius(sku_id=target_sku, kst_month=target_month)
 
     router_prompt = _build_router_system_prompt(finance_card, ops_card)
     ops_prompt = _build_ops_system_prompt(ops_card)
@@ -875,8 +984,8 @@ def run_live_eval(
             ops_records.append(fut.result())
     ops_records.sort(key=lambda r: int(r["query_id"][1:]))
 
-    router_summary = _aggregate_router_metrics(router_records)
-    ops_summary = _aggregate_ops_metrics(ops_records)
+    router_summary = _aggregate_router_metrics(router_records, model_id=router_model_id)
+    ops_summary = _aggregate_ops_metrics(ops_records, model_id=ops_model_id)
     total_in = router_summary["total_input_tokens"] + ops_summary["total_input_tokens"]
     total_out = router_summary["total_output_tokens"] + ops_summary["total_output_tokens"]
     total_reason = (
@@ -931,7 +1040,7 @@ def write_summary_markdown(report: dict[str, Any], out_path: Path) -> None:
         f"- Mode: `{report['mode']}` | Router Model (Exp 3A): `{router_model}` | "
         f"Ops Model (Exp 3B): `{ops_model}`{loc_suffix}",
         "",
-        f"## Experiment 3A: Cross-LoB Front Door Router (10 Queries, `{router_model}`)",
+        f"## Experiment 3A: Cross-LoB Front Door Router ({r_sum['total_queries']} Queries, `{router_model}`)",
         "",
         "| Metric | Value |",
         "| :--- | :---: |",
@@ -972,7 +1081,7 @@ def write_summary_markdown(report: dict[str, Any], out_path: Path) -> None:
     lines.extend(
         [
             "",
-            f"## Experiment 3B: MD/QA & VIP CS Ops LoB Agent (6 Queries, `{ops_model}`)",
+            f"## Experiment 3B: MD/QA & VIP CS Ops LoB Agent ({o_sum['total_queries']} Queries, `{ops_model}`)",
             "",
             "| Metric | Value |",
             "| :--- | :---: |",

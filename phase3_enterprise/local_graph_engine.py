@@ -115,7 +115,10 @@ class LocalSupplyGraphEngine:
 
         for row in _read_csv_rows(target_dir / "raw_products.csv"):
             sku_node = f"SKU:{row['sku_id']}"
-            shared_comp_id = row.get("shared_component_id", "COMP-NONE").strip() or "COMP-NONE"
+            raw_comp = (row.get("shared_component_id") or "").strip()
+            comp_ids = [
+                c.strip() for c in raw_comp.split(",") if c.strip() and c.strip() != "COMP-NONE"
+            ]
             graph.add_node(
                 sku_node,
                 label="Product",
@@ -126,16 +129,16 @@ class LocalSupplyGraphEngine:
                 category_l2=row["category_l2"],
                 list_price_krw=int(row["list_price_krw"]),
                 cost_krw=int(row["cost_krw"]),
-                shared_component_id=shared_comp_id,
+                shared_component_id=comp_ids[0] if comp_ids else "",
             )
             graph.add_edge(sku_node, f"SUP:{row['supplier_id']}", label="SUPPLIED_BY")
-            if shared_comp_id != "COMP-NONE":
-                comp_node = f"COMP:{shared_comp_id}"
+            for comp_id in comp_ids:
+                comp_node = f"COMP:{comp_id}"
                 if not graph.has_node(comp_node):
                     graph.add_node(
                         comp_node,
                         label="SharedComponent",
-                        component_id=shared_comp_id,
+                        component_id=comp_id,
                     )
                 graph.add_edge(sku_node, comp_node, label="USES_COMPONENT")
 
@@ -246,8 +249,8 @@ class LocalSupplyGraphEngine:
         max_down_hops: int = 3,
     ) -> BlastRadiusReport:
         """Execute bidirectional variable-length Blast Radius traversal."""
-        if max_up_hops < 1 or max_down_hops < 0:
-            raise ValueError("max_up_hops must be >= 1 and max_down_hops must be >= 0")
+        if max_up_hops < 1 or max_down_hops < 1:
+            raise ValueError("max_up_hops and max_down_hops must be >= 1")
 
         matching_returns: list[tuple[str, dict[str, Any]]] = []
         for node, attrs in self.graph.nodes(data=True):
@@ -261,57 +264,25 @@ class LocalSupplyGraphEngine:
                 continue
             matching_returns.append((node, attrs))
 
+        # True GQL-isomorphic inner join: enumerate valid (def_sku, def_sup, holding,
+        # shared_comp, sibling_sup, aff_sku, open_vip_orders) paths directly.
         defective_sku_nodes: set[str] = set()
-        for ret_node, _ in matching_returns:
-            defective_sku_nodes.update(self._neighbors_by_edge_label(ret_node, "RETURN_OF_SKU"))
-
         defective_sup_nodes: set[str] = set()
-        for sku_node in defective_sku_nodes:
-            defective_sup_nodes.update(self._neighbors_by_edge_label(sku_node, "SUPPLIED_BY"))
-
-        upward_paths: list[list[str]] = []
         root_holding_nodes: set[str] = set()
-        sibling_sup_nodes: set[str] = set()
-
-        for sup_node in sorted(defective_sup_nodes):
-            path_nodes = self._trace_to_root(sup_node, max_up_hops)
-            upward_paths.append([self.graph.nodes[n]["supplier_id"] for n in path_nodes])
-            if len(path_nodes) < 2:
-                continue
-            root_node = path_nodes[-1]
-            defective_branch_node = path_nodes[-2]
-            root_holding_nodes.add(root_node)
-
-            direct_children = self._neighbors_by_edge_label(root_node, "SUBSIDIARY_OF", reverse=True)
-            for branch_node in direct_children:
-                if branch_node == defective_branch_node:
-                    continue
-                remaining_hops = max(0, max_down_hops - 1)
-                sibling_sup_nodes.update(self._collect_descendants(branch_node, remaining_hops))
-
-        sibling_sku_nodes: set[str] = set()
-        for sib_node in sibling_sup_nodes:
-            sibling_sku_nodes.update(self._neighbors_by_edge_label(sib_node, "SUPPLIED_BY", reverse=True))
-
         shared_comp_nodes: set[str] = set()
-        comp_affected_sku_nodes: set[str] = set()
-        for sku_node in defective_sku_nodes:
-            for comp_node in self._neighbors_by_edge_label(sku_node, "USES_COMPONENT"):
-                shared_comp_nodes.add(comp_node)
-                for linked_sku in self._neighbors_by_edge_label(comp_node, "USES_COMPONENT", reverse=True):
-                    if linked_sku not in defective_sku_nodes:
-                        comp_affected_sku_nodes.add(linked_sku)
-
-        affected_sku_nodes = (
-            sibling_sku_nodes & comp_affected_sku_nodes
-            if comp_affected_sku_nodes
-            else sibling_sku_nodes
-        )
-
+        sibling_sup_nodes: set[str] = set()
+        affected_sku_nodes: set[str] = set()
         open_vip_order_ids: set[str] = set()
         affected_vip_customer_ids: set[str] = set()
+        upward_path_map: dict[str, list[str]] = {}
+        open_vip_cache: dict[str, tuple[set[str], set[str]]] = {}
 
-        for sku_node in affected_sku_nodes:
+        def _get_open_vip_for_sku(sku_node: str) -> tuple[set[str], set[str]]:
+            cached = open_vip_cache.get(sku_node)
+            if cached is not None:
+                return cached
+            sku_orders: set[str] = set()
+            sku_customers: set[str] = set()
             for item_node in self._neighbors_by_edge_label(sku_node, "ITEM_FOR_SKU", reverse=True):
                 if self.graph.nodes[item_node]["item_status"] != "paid":
                     continue
@@ -319,15 +290,74 @@ class LocalSupplyGraphEngine:
                     order_attrs = self.graph.nodes[order_node]
                     if order_attrs["order_status"] != "paid":
                         continue
+                    if _requested_kst_month(order_attrs["ordered_at"]) != kst_month:
+                        continue
                     for cust_node in self._neighbors_by_edge_label(order_node, "PLACED_BY"):
                         cust_attrs = self.graph.nodes[cust_node]
                         if cust_attrs["is_internal_test"] or cust_attrs["membership_tier"] != "vip":
                             continue
-                        open_vip_order_ids.add(order_attrs["order_id"])
-                        affected_vip_customer_ids.add(cust_attrs["customer_id"])
+                        sku_orders.add(order_attrs["order_id"])
+                        sku_customers.add(cust_attrs["customer_id"])
+            res = (sku_orders, sku_customers)
+            open_vip_cache[sku_node] = res
+            return res
+
+        candidate_defective_skus: set[str] = set()
+        for ret_node, _ in matching_returns:
+            candidate_defective_skus.update(self._neighbors_by_edge_label(ret_node, "RETURN_OF_SKU"))
+
+        for def_sku in sorted(candidate_defective_skus):
+            def_comps = self._neighbors_by_edge_label(def_sku, "USES_COMPONENT")
+            if not def_comps:
+                continue
+            for def_sup in self._neighbors_by_edge_label(def_sku, "SUPPLIED_BY"):
+                path_nodes = self._trace_to_root(def_sup, max_up_hops)
+                if len(path_nodes) < 2:
+                    continue
+                root_node = path_nodes[-1]
+                # Strictly enforce `holding.parent_supplier_id IS NULL`.
+                if self.graph.nodes[root_node].get("parent_supplier_id"):
+                    continue
+                sibling_sups = self._collect_descendants(root_node, max_down_hops) - {root_node, def_sup}
+                for comp_node in def_comps:
+                    for aff_sku in self._neighbors_by_edge_label(comp_node, "USES_COMPONENT", reverse=True):
+                        if aff_sku == def_sku:
+                            continue
+                        aff_sups = [
+                            s
+                            for s in self._neighbors_by_edge_label(aff_sku, "SUPPLIED_BY")
+                            if s in sibling_sups
+                        ]
+                        if not aff_sups:
+                            continue
+                        sku_orders, sku_customers = _get_open_vip_for_sku(aff_sku)
+                        if not sku_orders:
+                            continue
+                        defective_sku_nodes.add(def_sku)
+                        defective_sup_nodes.add(def_sup)
+                        root_holding_nodes.add(root_node)
+                        upward_path_map[def_sup] = [
+                            self.graph.nodes[n]["supplier_id"] for n in path_nodes
+                        ]
+                        shared_comp_nodes.add(comp_node)
+                        sibling_sup_nodes.update(aff_sups)
+                        affected_sku_nodes.add(aff_sku)
+                        open_vip_order_ids.update(sku_orders)
+                        affected_vip_customer_ids.update(sku_customers)
+
+        matching_returns = [
+            (ret_node, attrs)
+            for ret_node, attrs in matching_returns
+            if f"SKU:{attrs['sku_id']}" in defective_sku_nodes
+        ]
+        upward_paths = [upward_path_map[s] for s in sorted(upward_path_map)]
+        comp_affected_sku_nodes = set(affected_sku_nodes)
 
         md_contacts: dict[str, set[str]] = defaultdict(set)
-        for sup_node in defective_sup_nodes | root_holding_nodes | sibling_sup_nodes:
+        all_path_sup_nodes = {
+            f"SUP:{sid}" for path in upward_paths for sid in path if f"SUP:{sid}" in self.graph.nodes
+        }
+        for sup_node in defective_sup_nodes | root_holding_nodes | sibling_sup_nodes | all_path_sup_nodes:
             sup_attrs = self.graph.nodes[sup_node]
             md_contacts[sup_attrs["owner_md"]].add(sup_attrs["supplier_id"])
 

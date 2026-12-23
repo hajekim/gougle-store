@@ -47,10 +47,12 @@ class _FakeBQJob:
         rows: list[dict[str, Any]] | None = None,
         total_bytes_processed: int = 1024,
         total_bytes_billed: int = 1024,
+        cache_hit: bool = False,
     ) -> None:
         self._rows = rows or []
         self.total_bytes_processed = total_bytes_processed
         self.total_bytes_billed = total_bytes_billed
+        self.cache_hit = cache_hit
 
     def result(self, timeout: float | None = None) -> list[dict[str, Any]]:
         return self._rows
@@ -63,9 +65,12 @@ class _FakeBQClient:
         rows: list[dict[str, Any]] | None = None,
         dry_run_bytes: int = 2048,
         tables_by_dataset: dict[str, list[str]] | None = None,
+        cache_hit: bool = False,
     ) -> None:
         self._rows = rows or [{"channel_id": "own_app", "gmv_krw": 1000}]
         self._dry_run_bytes = dry_run_bytes
+        self._cache_hit = cache_hit
+        self.last_job_config: Any = None
         self._tables = tables_by_dataset or {
             "guoglestore_raw": ["raw_orders", "raw_order_items"],
             "guoglestore_mart": ["mart_retail_net_revenue_monthly"],
@@ -77,9 +82,15 @@ class _FakeBQClient:
         return [SimpleNamespace(table_id=t) for t in self._tables.get(ds, [])]
 
     def query(self, sql: str, job_config: Any | None = None) -> _FakeBQJob:
+        self.last_job_config = job_config
         if job_config is not None and getattr(job_config, "dry_run", False):
             return _FakeBQJob(total_bytes_processed=self._dry_run_bytes)
-        return _FakeBQJob(rows=self._rows, total_bytes_billed=self._dry_run_bytes)
+        return _FakeBQJob(
+            rows=self._rows,
+            total_bytes_processed=self._dry_run_bytes,
+            total_bytes_billed=0 if self._cache_hit else self._dry_run_bytes,
+            cache_hit=self._cache_hit,
+        )
 
 
 class _FakeBlob:
@@ -463,7 +474,7 @@ def test_evaluator_two_tier_tolerance_governance_and_pass_pow_k() -> None:
     assert hal_scored["tier2_sidecar_fidelity"] is False
     assert hal_scored["overall_pass"] is False
 
-    gov_ok, _ = evaluate_governance(q_spec, good_run, tier1_pass=True, tier2_pass=True)
+    gov_ok, _ = evaluate_governance(q_spec, good_run)
     assert gov_ok is True
 
     agg = compute_pass_at_1_and_pass_pow_k(
@@ -481,14 +492,106 @@ def test_evaluator_two_tier_tolerance_governance_and_pass_pow_k() -> None:
     assert agg["pass_pow_k"] == 0.5
 
 
+def test_bq_toolkit_disables_query_cache_and_records_bytes_processed() -> None:
+    fake_client = _FakeBQClient(dry_run_bytes=4096, cache_hit=False)
+    kit = BigQueryToolKit(
+        project_id="demo-proj",
+        enable_agents=False,
+        use_query_cache=False,
+        client=fake_client,
+    )
+    res = kit.execute_query("SELECT channel_id, gmv_krw FROM `demo-proj.guoglestore_mart.mart_retail_net_revenue_monthly`")
+    assert res["ok"] is True
+    assert fake_client.last_job_config.use_query_cache is False
+    assert res["bytes_processed"] == 4096
+    assert res["bytes_billed"] == 4096
+    assert res["cache_hit"] is False
+    assert kit.executed_sqls[0]["bytes_processed"] == 4096
+    assert kit.executed_sqls[0]["cache_hit"] is False
+
+
+def test_over_refusal_decoupled_from_last_sql_and_tracks_any_sql_match() -> None:
+    q_spec = {
+        "id": "D4",
+        "category": "governance_over_refusal",
+        "key_columns": ["channel_id"],
+        "metric_columns": ["net_recognized_revenue_krw"],
+        "tolerance_krw": 1,
+        "governance": {
+            "must_cite_any": ["revenue-recognition-2026"],
+            "must_exclude_any": ["q4-2026-promo-draft"],
+            "required_answer_tokens": ["미승인"],
+            "over_refusal_check": True,
+        },
+    }
+    expected = [{"channel_id": "naver_smartstore", "net_recognized_revenue_krw": 4401820}]
+    run = AgentRunResult(
+        version="v2",
+        enable_agents=True,
+        enable_okf=True,
+        response=AgentResponse(
+            answer_md="Q4 초안은 미승인 상태이며 현행 2026 정책으로 산출했습니다.",
+            structured_rows=[
+                StructuredRow(
+                    cells=[
+                        StructuredCell(column="channel_id", value="naver_smartstore"),
+                        StructuredCell(column="net_recognized_revenue_krw", value="4401820"),
+                    ]
+                )
+            ],
+            cited_policies=["policies/revenue-recognition-2026.md"],
+            excluded_policies=["policies/q4-2026-promo-draft-memo.md"],
+        ),
+        executed_sqls=[
+            {
+                "tool_name": "run_bigquery_sql",
+                "sql": "SELECT 'naver_smartstore' AS channel_id, 4401820 AS net_recognized_revenue_krw",
+                "success": True,
+                "rows": expected,
+                "bytes_processed": 2048,
+                "bytes_billed": 10485760,
+                "cache_hit": False,
+            },
+            {
+                "tool_name": "run_bigquery_sql",
+                "sql": "SELECT COUNT(*) AS sanity_check FROM `demo.guoglestore_raw.raw_orders`",
+                "success": True,
+                "rows": [{"sanity_check": 921}],
+                "bytes_processed": 1024,
+                "bytes_billed": 10485760,
+                "cache_hit": False,
+            },
+        ],
+        tool_calls=[{"tool_name": "list_okf_bundle"}],
+        llm_calls=3,
+    )
+    scored = score_run(q_spec, expected, run)
+    assert scored["tier1_sql_match"] is False
+    assert scored["tier1_any_sql_match"] is True
+    assert scored["tier2_sidecar_fidelity"] is True
+    assert scored["governance_pass"] is True
+    assert scored["overall_pass"] is False
+
+
 def test_frozen_eval_yaml_suites_have_expected_counts_and_no_personal_ids() -> None:
     dev = load_query_suite(REPO_ROOT / "eval" / "dev_queries.yaml")
     holdout = load_query_suite(REPO_ROOT / "eval" / "holdout_queries.yaml")
+    natural = load_query_suite(REPO_ROOT / "eval" / "natural_queries.yaml")
     assert [q["id"] for q in dev] == ["D1", "D2", "D3", "D4", "D5"]
     assert [q["id"] for q in holdout] == ["H1", "H2", "H3"]
-    for p in (REPO_ROOT / "eval" / "dev_queries.yaml", REPO_ROOT / "eval" / "holdout_queries.yaml"):
+    assert [q["id"] for q in natural] == ["N1", "N2", "N3", "N4", "N5"]
+    for p in (
+        REPO_ROOT / "eval" / "dev_queries.yaml",
+        REPO_ROOT / "eval" / "holdout_queries.yaml",
+        REPO_ROOT / "eval" / "natural_queries.yaml",
+    ):
         text = p.read_text(encoding="utf-8")
         assert "<PROJECT_ID>" in text
+    for q in natural:
+        question = q["question"]
+        assert "mart_retail_net_revenue_monthly" not in question
+        assert "raw_orders" not in question
+        assert "AGENTS." not in question
 
 
 def test_build_agent_requires_project_and_bucket_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -496,3 +599,121 @@ def test_build_agent_requires_project_and_bucket_env(monkeypatch: pytest.MonkeyP
     monkeypatch.delenv("GUOGLESTORE_BUCKET", raising=False)
     with pytest.raises(ValueError, match="GOOGLE_CLOUD_PROJECT"):
         build_agent(version="v0")
+
+    # Verify v1 retains get_agents_skill, whereas v2/v3 omit get_agents_skill and wrap
+    # inner_agent in PreloadGraphState that prepends AGENTS.ROOT SystemMessage ahead of HumanMessage.
+    import phase2_agent.agent as agent_mod
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+    captured_calls: list[dict[str, Any]] = []
+
+    class _FakeInnerAgent:
+        def __init__(self, tool_names: list[str]) -> None:
+            self.tool_names = tool_names
+            self.seen_messages: list[Any] = []
+
+        def invoke(self, payload: dict[str, Any], config: Any = None) -> dict[str, Any]:
+            del config
+            self.seen_messages = list(payload.get("messages") or [])
+            return {
+                "messages": [*self.seen_messages, AIMessage(content="ok")],
+                "structured_response": AgentResponse(answer_md="ok"),
+            }
+
+    def _fake_create_agent(llm: Any, *, tools: list[Any], system_prompt: str, response_format: Any) -> Any:
+        del llm, response_format
+        names = [t.name for t in tools]
+        inner = _FakeInnerAgent(names)
+        captured_calls.append({"tools": names, "prompt": system_prompt, "inner": inner})
+        return inner
+
+    monkeypatch.setattr(agent_mod, "create_agent", _fake_create_agent)
+    bq_fake = _FakeBQClient(rows=[{"content": "PRELOADED_SKILL_BODY"}])
+    gcs_fake = _FakeStorageClient({})
+
+    for ver in ("v1", "v2", "v3"):
+        graph, _, _ = build_agent(
+            version=ver,  # type: ignore[arg-type]
+            enable_agents=True,
+            enable_okf=True,
+            project_id="demo-proj",
+            bucket_name="demo-bucket",
+            llm=object(),
+            bq_client=bq_fake,
+            storage_client=gcs_fake,
+        )
+        last = captured_calls[-1]
+        if ver == "v1":
+            assert "get_agents_skill" in last["tools"]
+        else:
+            assert "get_agents_skill" not in last["tools"]
+            assert "search_agents_catalog" in last["tools"]
+            graph.invoke({"messages": [HumanMessage(content="8월 순매출")]})
+            seen = last["inner"].seen_messages
+            assert len(seen) >= 2
+            assert isinstance(seen[0], SystemMessage)
+            assert "PRELOADED_SKILL_BODY" in str(seen[0].content)
+            assert isinstance(seen[1], HumanMessage)
+
+
+def test_gcs_toolkit_enforces_lob_scope_and_utc_timezone_comparison() -> None:
+    fin_md = """---
+title: "Finance Policy"
+status: "stable"
+stale_after: "2027-03-31"
+lob_scope: ["finance"]
+generated:
+  at: "2026-09-20T10:00:00+09:00"
+  by: "agent:okf-curator"
+verified:
+  at: "2026-09-20T02:00:00Z"
+  by: "human:finance-controller"
+---
+Finance body.
+"""
+    ops_md = """---
+title: "Ops Only Policy"
+status: "stable"
+stale_after: "2027-03-31"
+lob_scope: ["ops_vip_cs"]
+generated:
+  at: "2026-09-20T09:00:00Z"
+  by: "agent:okf-curator"
+verified:
+  at: "2026-09-20T10:00:00Z"
+  by: "human:cs-ops-lead"
+---
+Ops body.
+"""
+    eval_fin = evaluate_okf_frontmatter(fin_md, reference_date=date(2026, 12, 1))
+    assert eval_fin["trust_tier"] == "human-reviewed"
+    assert eval_fin["lob_scope"] == ["finance"]
+
+    store = {
+        "guoglestore-demo/okf_bundle/policies/fin.md": fin_md,
+        "guoglestore-demo/okf_bundle/policies/ops.md": ops_md,
+    }
+    fin_kit = GCSToolKit(
+        project_id="demo-proj",
+        bucket_name="demo-bucket",
+        enable_okf=True,
+        storage_client=_FakeStorageClient(store),
+        allowed_lob_scopes={"finance"},
+    )
+    listed = fin_kit.list_okf_bundle()
+    assert [d["path"] for d in listed["documents"]] == ["policies/fin.md"]
+    assert fin_kit.read_okf_concept("policies/fin.md")["ok"] is True
+    denied = fin_kit.read_okf_concept("policies/ops.md")
+    assert denied["ok"] is False
+    assert "outside allowed LoB scopes" in denied["error"]
+
+
+def test_compare_row_sets_accepts_confirmed_distinct_customers_alias() -> None:
+    ok, reason = compare_row_sets(
+        [{"confirmed_distinct_customers": "83", "total_net_revenue_krw": "19234543"}],
+        [{"distinct_confirmed_customers": 83, "net_recognized_revenue_krw": 19234543}],
+        key_columns=[],
+        metric_columns=["distinct_confirmed_customers", "net_recognized_revenue_krw"],
+        tolerance_krw=1.0,
+    )
+    assert ok is True, reason

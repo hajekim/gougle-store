@@ -39,7 +39,7 @@ RAW_SCHEMAS: dict[str, list[bigquery.SchemaField]] = {
         bigquery.SchemaField("category_l2", "STRING", mode="REQUIRED"),
         bigquery.SchemaField("list_price_krw", "INT64", mode="REQUIRED"),
         bigquery.SchemaField("cost_krw", "INT64", mode="REQUIRED"),
-        bigquery.SchemaField("shared_component_id", "STRING", mode="REQUIRED"),
+        bigquery.SchemaField("shared_component_id", "STRING", mode="NULLABLE"),
     ],
     "raw_customers": [
         bigquery.SchemaField("customer_id", "STRING", mode="REQUIRED"),
@@ -72,6 +72,7 @@ RAW_SCHEMAS: dict[str, list[bigquery.SchemaField]] = {
         bigquery.SchemaField("item_company_coupon_krw", "INT64", mode="REQUIRED"),
         bigquery.SchemaField("item_platform_coupon_krw", "INT64", mode="REQUIRED"),
         bigquery.SchemaField("item_status", "STRING", mode="REQUIRED"),
+        bigquery.SchemaField("confirmed_at", "TIMESTAMP", mode="NULLABLE"),
     ],
     "raw_returns_claims": [
         bigquery.SchemaField("return_id", "STRING", mode="REQUIRED"),
@@ -241,7 +242,7 @@ def _run_live_smoke_tests(
         ORDER BY updated_at DESC, order_event_id DESC
       ) = 1
     ),
-    order_month_cte AS (
+    gmv_order_month_cte AS (
       SELECT
         DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) AS revenue_month,
         o.channel_id,
@@ -253,21 +254,9 @@ def _run_live_smoke_tests(
             ELSE 0
           END
         ) AS gmv_krw,
-        SUM(
-          CASE
-            WHEN i.item_status IN ('confirmed', 'returned')
-            THEN CAST(ROUND((i.item_gross_krw - i.item_company_coupon_krw) / 1.1) AS INT64)
-            ELSE 0
-          END
-        ) AS recognized_supply_krw,
+        0 AS recognized_supply_krw,
         0 AS completed_refund_supply_krw,
-        SUM(
-          CASE
-            WHEN i.item_status IN ('confirmed', 'returned')
-            THEN i.item_company_coupon_krw
-            ELSE 0
-          END
-        ) AS company_coupon_krw
+        0 AS company_coupon_krw
       FROM deduped_orders o
       INNER JOIN `{project_id}.guoglestore_raw.raw_customers` c
         ON o.customer_id = c.customer_id
@@ -278,6 +267,35 @@ def _run_live_smoke_tests(
       WHERE c.is_internal_test = FALSE
       GROUP BY 1, 2, 3
     ),
+    recognized_confirm_month_cte AS (
+      SELECT
+        DATE_TRUNC(DATE(i.confirmed_at, 'Asia/Seoul'), MONTH) AS revenue_month,
+        o.channel_id,
+        p.category_l1,
+        0 AS gmv_krw,
+        SUM(
+          CAST(
+            ROUND(
+              CAST((i.item_gross_krw - i.item_company_coupon_krw) AS NUMERIC) / NUMERIC '1.1',
+              0,
+              'ROUND_HALF_AWAY_FROM_ZERO'
+            ) AS INT64
+          )
+        ) AS recognized_supply_krw,
+        0 AS completed_refund_supply_krw,
+        SUM(i.item_company_coupon_krw) AS company_coupon_krw
+      FROM deduped_orders o
+      INNER JOIN `{project_id}.guoglestore_raw.raw_customers` c
+        ON o.customer_id = c.customer_id
+      INNER JOIN `{project_id}.guoglestore_raw.raw_order_items` i
+        ON o.order_id = i.order_id
+      INNER JOIN `{project_id}.guoglestore_raw.raw_products` p
+        ON i.sku_id = p.sku_id
+      WHERE c.is_internal_test = FALSE
+        AND i.item_status IN ('confirmed', 'returned')
+        AND i.confirmed_at IS NOT NULL
+      GROUP BY 1, 2, 3
+    ),
     refund_month_cte AS (
       SELECT
         DATE_TRUNC(r.completed_date, MONTH) AS revenue_month,
@@ -285,7 +303,15 @@ def _run_live_smoke_tests(
         p.category_l1,
         0 AS gmv_krw,
         0 AS recognized_supply_krw,
-        SUM(CAST(ROUND(r.refund_amount_krw / 1.1) AS INT64)) AS completed_refund_supply_krw,
+        SUM(
+          CAST(
+            ROUND(
+              CAST(r.refund_amount_krw AS NUMERIC) / NUMERIC '1.1',
+              0,
+              'ROUND_HALF_AWAY_FROM_ZERO'
+            ) AS INT64
+          )
+        ) AS completed_refund_supply_krw,
         0 AS company_coupon_krw
       FROM `{project_id}.guoglestore_raw.raw_returns_claims` r
       INNER JOIN deduped_orders o
@@ -299,7 +325,9 @@ def _run_live_smoke_tests(
       GROUP BY 1, 2, 3
     ),
     combined AS (
-      SELECT * FROM order_month_cte
+      SELECT * FROM gmv_order_month_cte
+      UNION ALL
+      SELECT * FROM recognized_confirm_month_cte
       UNION ALL
       SELECT * FROM refund_month_cte
     )
@@ -432,6 +460,29 @@ def deploy_phase1(
             f"{project_id}.guoglestore_mart.mart_retail_net_revenue_monthly",
             MART_SCHEMA,
         )
+        manifest_path = REPO_ROOT / "dbt_project" / "target" / "manifest.json"
+        if not manifest_path.is_file():
+            dbt_bin = Path(sys.executable).with_name("dbt")
+            if dbt_bin.is_file():
+                subprocess.run(
+                    [
+                        str(dbt_bin),
+                        "parse",
+                        "--project-dir",
+                        str(REPO_ROOT / "dbt_project"),
+                        "--profiles-dir",
+                        str(REPO_ROOT / "dbt_project"),
+                        "--target",
+                        "duckdb",
+                    ],
+                    check=True,
+                )
+            else:
+                raise FileNotFoundError(
+                    "dbt_project/target/manifest.json not found on fresh clone. "
+                    "Run `dbt build --project-dir dbt_project --profiles-dir dbt_project --target duckdb` "
+                    "first or pass `--run-dbt`."
+                )
 
     agents_counts = sync_agents_to_bigquery(project_id=project_id, location=bq_location)
     uploaded_blobs = _upload_gcs_assets(
@@ -480,13 +531,13 @@ def main() -> None:
     parser.add_argument(
         "--work-dir",
         type=Path,
-        default=Path("generated"),
+        default=REPO_ROOT / "generated",
         help="Local working directory for generated CSVs/docs/manifest.",
     )
     parser.add_argument(
         "--okf-dir",
         type=Path,
-        default=Path("okf_bundle"),
+        default=REPO_ROOT / "okf_bundle",
         help="Path to the OKF v0.3 bundle directory.",
     )
     parser.add_argument(

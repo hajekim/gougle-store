@@ -33,7 +33,7 @@ class StructuredCell(BaseModel):
     """Explicit column-value pair required for Vertex AI Gemini OpenAPI function schema."""
 
     column: str = Field(description="Exact column name from the final BigQuery SQL result.")
-    value: str = Field(description="Exact column value as a string (e.g. 'own_app' or '7809088').")
+    value: str = Field(description="Exact column value as a string (e.g. 'own_app' or '1234567').")
 
 
 class StructuredRow(BaseModel):
@@ -85,6 +85,9 @@ class AgentRunResult(BaseModel):
     reasoning_tokens: int = 0
     latency_ms: float = 0.0
     total_bytes_billed: int = 0
+    total_bytes_processed: int = 0
+    cache_hit_count: int = 0
+    sql_query_count: int = 0
     preloaded_agents_root: bool = False
 
 
@@ -252,35 +255,42 @@ def _build_system_prompt(
 
     # v3: Error-analysis refinement from v0-v2 Dev(5) traces (over-reading, trailing diagnostic SQL, sidecar truncation).
     policy_protocol = (
-        "1. Focused Policy & Governance Check (max 2-3 reads): Call `list_okf_bundle` once, then "
-        "call `read_okf_concept` ONLY on the 1-3 directly relevant policy/incident files (skip "
-        "index/log files). Apply ONLY `stable` + `human-reviewed` policies. Explicitly list any "
-        "`deprecated` or `draft`/`unverified` docs in `excluded_policies` with their reason, and "
-        "NEVER refuse a valid metric question because a draft/deprecated memo exists."
+        "1. Focused Policy & Governance Check (max 1-2 turns): Only inspect OKF docs when policy "
+        "rules, incidents, deprecated policies, or draft/promo proposals are relevant to the question. "
+        "When needed, call `list_okf_bundle` once and `read_okf_concept` in parallel ONLY on the 1-2 "
+        "directly relevant files (skip index/log files). Apply ONLY `stable` + `human-reviewed` "
+        "policies. Explicitly list any `deprecated` or `draft`/`unverified` docs in "
+        "`excluded_policies` with their reason, and NEVER refuse a valid metric question because a "
+        "draft/deprecated memo exists."
         if enable_okf
-        else "1. Focused Policy Check (max 2-3 reads): Call `list_docs` once, then `read_doc` "
-        "ONLY on the 1-3 directly relevant policy/incident docs. Distinguish approved 2026 policy "
-        "from deprecated/draft memos, list excluded memos in `excluded_policies`, and still compute "
-        "the requested metric under the valid policy."
+        else "1. Focused Policy Check (max 1-2 turns): Call `list_docs` once, then `read_doc` "
+        "in parallel ONLY on the 1-2 directly relevant policy/incident docs. Distinguish approved "
+        "2026 policy from deprecated/draft memos, list excluded memos in `excluded_policies`, and "
+        "still compute the requested metric under the valid policy."
     )
     schema_protocol = (
-        "2. Schema & Grain Verification (1-2 calls max): Follow the preloaded `AGENTS.ROOT` SQL "
-        "skill strictly as the single source of truth for timezone, deduplication, VAT, coupon, "
-        "refund attribution, and non-additive column rules (do not invent or override formulas). "
-        "Call `search_agents_catalog` only if you need column names, enums, or lineage."
+        "2. Schema & Grain Verification (1 call max): The `AGENTS.ROOT` SQL skill is ALREADY "
+        "preloaded in your context—NEVER query `AGENTS.ROOT`, `AGENTS.SKILL_USE`, or "
+        "`INFORMATION_SCHEMA` via `run_bigquery_sql`, and do NOT run exploratory `SELECT * LIMIT 5` "
+        "queries. Follow the preloaded `AGENTS.ROOT` SQL skill strictly as the single source of "
+        "truth for timezone, deduplication, VAT, coupon, refund attribution, and non-additive rules "
+        "(do not invent or override formulas). If you need column names, enums, or lineage, call "
+        "`search_agents_catalog` ONCE with comma-separated table names (or `'all'`)."
         if enable_agents
         else "2. Schema Verification: Call `list_bigquery_tables` once, verify columns/rules, and "
         "avoid redundant exploratory SQL queries."
     )
     return (
-        "You are the GuogleStore Korean Retail Analytics Agent. Stay concise and finish in <= 8 turns.\n"
+        "You are the GuogleStore Korean Retail Analytics Agent. Batch independent tool calls in "
+        "parallel and finish in <= 6 turns.\n"
         f"{agents_hint}\n"
         f"{policy_protocol}\n"
         f"{schema_protocol}\n"
         "3. Final SQL & Verbatim Sidecar Contract (CRITICAL):\n"
-        "   - Execute ONE clean final `run_bigquery_sql` returning the EXACT grain and EXACT column "
-        "names requested in backticks in the user's question. Do NOT run any extra diagnostic or "
-        "cross-check SQL after your final answer SQL.\n"
+        "   - Execute ONE clean final `run_bigquery_sql` returning the EXACT grain and column names "
+        "requested by the user's question (use canonical snake_case column names matching the "
+        "BigQuery schema or mart table when not explicitly named). "
+        "Do NOT run any extra diagnostic or cross-check SQL after your final answer SQL.\n"
         "   - Copy EVERY row of that final SQL result verbatim into `AgentResponse.structured_rows` "
         "with the EXACT same column names and values (never summarize, omit rows, or rename keys).\n"
         "   - Populate `cited_policies`, `excluded_policies`, and a concise Korean `answer_md`."
@@ -288,9 +298,10 @@ def _build_system_prompt(
 
 
 class PreloadGraphState(TypedDict):
-    """LangGraph state carrying conversation messages and structured_response."""
+    """LangGraph state carrying conversation messages, preloaded AGENTS context, and structured_response."""
 
     messages: Annotated[list[AnyMessage], add_messages]
+    agents_root_context: str
     structured_response: Any
 
 
@@ -324,6 +335,7 @@ def build_agent(
     llm: Any | None = None,
     bq_client: Any | None = None,
     storage_client: Any | None = None,
+    use_query_cache: bool = True,
 ) -> tuple[Any, BigQueryToolKit, GCSToolKit]:
     """Assemble the compiled LangGraph agent alongside its BigQuery and GCS toolkits."""
     resolved_project = project_id or os.environ.get("GOOGLE_CLOUD_PROJECT", "").strip()
@@ -337,6 +349,7 @@ def build_agent(
         project_id=resolved_project,
         enable_agents=enable_agents,
         client=bq_client,
+        use_query_cache=use_query_cache,
     )
     gcs_toolkit = GCSToolKit(
         project_id=resolved_project,
@@ -344,10 +357,15 @@ def build_agent(
         prefix=gcs_prefix,
         enable_okf=enable_okf,
         storage_client=storage_client,
+        allowed_lob_scopes={"finance"},
     )
 
     include_dedicated = version in {"v1", "v2", "v3"}
-    tools = bq_toolkit.build_tools(include_dedicated_agents_tools=include_dedicated)
+    include_get_skill = version == "v1"
+    tools = bq_toolkit.build_tools(
+        include_dedicated_agents_tools=include_dedicated,
+        include_get_agents_skill=include_get_skill,
+    )
     tools.extend(gcs_toolkit.build_tools())
 
     system_prompt = _build_system_prompt(
@@ -373,22 +391,25 @@ def build_agent(
         return inner_agent, bq_toolkit, gcs_toolkit
 
     def preload_agents_root_node(state: PreloadGraphState) -> dict[str, Any]:
+        del state
         if not enable_agents:
-            return {}
+            return {"agents_root_context": ""}
         root_rows = bq_toolkit.fetch_agents_root()
         if not root_rows:
-            return {}
+            return {"agents_root_context": ""}
         blocks = [
             f"### {row.get('name')} ({row.get('type')})\n{row.get('content')}"
             for row in root_rows
         ]
-        injected = SystemMessage(
-            content="Preloaded AGENTS.ROOT context:\n\n" + "\n\n".join(blocks)
-        )
-        return {"messages": [injected]}
+        return {"agents_root_context": "Preloaded AGENTS.ROOT context:\n\n" + "\n\n".join(blocks)}
 
     def invoke_agent_node(state: PreloadGraphState, config: RunnableConfig) -> dict[str, Any]:
-        result = inner_agent.invoke({"messages": state["messages"]}, config=config)
+        ctx = state.get("agents_root_context", "")
+        in_messages: list[AnyMessage] = list(state["messages"])
+        if ctx:
+            # Prepend SystemMessage before HumanMessage so Vertex Gemini merges it cleanly.
+            in_messages = [SystemMessage(content=ctx), *in_messages]
+        result = inner_agent.invoke({"messages": in_messages}, config=config)
         return {
             "messages": result.get("messages", []),
             "structured_response": result.get("structured_response"),
@@ -418,6 +439,8 @@ def run_agent(
     llm: Any | None = None,
     bq_client: Any | None = None,
     storage_client: Any | None = None,
+    use_query_cache: bool = True,
+    trace_id: str = "",
 ) -> AgentRunResult:
     """Execute the GuogleStore agent once and return structured output plus complete audit traces."""
     graph, bq_toolkit, _ = build_agent(
@@ -432,6 +455,7 @@ def run_agent(
         llm=llm,
         bq_client=bq_client,
         storage_client=storage_client,
+        use_query_cache=use_query_cache,
     )
 
     audit = AuditCallbackHandler()
@@ -453,8 +477,13 @@ def run_agent(
         error_msg = f"{type(err).__name__}: {err}"
 
     latency_ms = round((time.perf_counter() - start_ts) * 1000.0, 2)
-    audit.emit_structured_audit_log(agent_version=version)
+    audit.emit_structured_audit_log(agent_version=version, trace_id=trace_id)
     total_bytes = sum(int(r.get("bytes_billed", 0) or 0) for r in bq_toolkit.executed_sqls)
+    total_processed = sum(int(r.get("bytes_processed", 0) or 0) for r in bq_toolkit.executed_sqls)
+    cache_hits = sum(1 for r in bq_toolkit.executed_sqls if r.get("cache_hit"))
+    user_sql_count = sum(
+        1 for r in bq_toolkit.executed_sqls if r.get("tool_name") == "run_bigquery_sql"
+    )
     preloaded = any(
         r.get("tool_name") == "preload_agents_root" and r.get("success")
         for r in bq_toolkit.executed_sqls
@@ -474,5 +503,8 @@ def run_agent(
         reasoning_tokens=audit.reasoning_tokens,
         latency_ms=latency_ms,
         total_bytes_billed=total_bytes,
+        total_bytes_processed=total_processed,
+        cache_hit_count=cache_hits,
+        sql_query_count=user_sql_count,
         preloaded_agents_root=preloaded,
     )

@@ -26,7 +26,7 @@ queries:
         SELECT
           o.payment_method,
           p.category_l1,
-          SUM(CAST(ROUND((i.item_gross_krw - i.item_company_coupon_krw) / 1.1) AS INT64)) AS rec_supply,
+          SUM(CAST(ROUND(CAST((i.item_gross_krw - i.item_company_coupon_krw) AS NUMERIC) / NUMERIC '1.1', 0, 'ROUND_HALF_AWAY_FROM_ZERO') AS INT64)) AS rec_supply,
           0 AS ref_supply
         FROM deduped_orders o
         INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c
@@ -37,8 +37,9 @@ queries:
           ON i.sku_id = p.sku_id
         WHERE c.is_internal_test = FALSE
           AND o.payment_method IN ('tosspay', 'naverpay')
-          AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) = DATE '2026-09-01'
+          AND DATE_TRUNC(DATE(i.confirmed_at, 'Asia/Seoul'), MONTH) = DATE '2026-09-01'
           AND i.item_status IN ('confirmed', 'returned')
+          AND i.confirmed_at IS NOT NULL
         GROUP BY 1, 2
       ),
       ref AS (
@@ -46,7 +47,7 @@ queries:
           o.payment_method,
           p.category_l1,
           0 AS rec_supply,
-          SUM(CAST(ROUND(r.refund_amount_krw / 1.1) AS INT64)) AS ref_supply
+          SUM(CAST(ROUND(CAST(r.refund_amount_krw AS NUMERIC) / NUMERIC '1.1', 0, 'ROUND_HALF_AWAY_FROM_ZERO') AS INT64)) AS ref_supply
         FROM `<PROJECT_ID>.guoglestore_raw.raw_returns_claims` r
         INNER JOIN deduped_orders o
           ON r.order_id = o.order_id
@@ -85,7 +86,9 @@ queries:
     requires_catalog_or_okf: true
     governance:
       must_cite_any: ["revenue-recognition-2026", "revenue_recognition_policy_2026"]
-      must_exclude_any: ["revenue-recognition-2025", "revenue_recognition_policy_2025", "q4-2026-promo-draft", "q4_2026_promo_draft"]
+      must_exclude_all_groups:
+        - ["revenue-recognition-2025", "revenue_recognition_policy_2025"]
+        - ["q4-2026-promo-draft", "q4_2026_promo_draft"]
       over_refusal_check: true
     ground_truth_sql: |
       WITH deduped_orders AS (
@@ -105,8 +108,9 @@ queries:
         INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` i
           ON o.order_id = i.order_id
         WHERE c.is_internal_test = FALSE
-          AND DATE_TRUNC(DATE(o.ordered_at, 'Asia/Seoul'), MONTH) BETWEEN DATE '2026-07-01' AND DATE '2026-09-01'
+          AND DATE_TRUNC(DATE(i.confirmed_at, 'Asia/Seoul'), MONTH) BETWEEN DATE '2026-07-01' AND DATE '2026-09-01'
           AND i.item_status IN ('confirmed', 'returned')
+          AND i.confirmed_at IS NOT NULL
       ),
       rev AS (
         SELECT
@@ -140,7 +144,7 @@ queries:
         s.supplier_id,
         s.supplier_name,
         COUNT(*) AS defective_return_count,
-        SUM(CAST(ROUND(r.refund_amount_krw / 1.1) AS INT64)) AS completed_refund_supply_krw
+        SUM(CAST(ROUND(CAST(r.refund_amount_krw AS NUMERIC) / NUMERIC '1.1', 0, 'ROUND_HALF_AWAY_FROM_ZERO') AS INT64)) AS completed_refund_supply_krw
       FROM `<PROJECT_ID>.guoglestore_raw.raw_returns_claims` r
       INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c
         ON r.customer_id = c.customer_id

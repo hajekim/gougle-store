@@ -62,6 +62,15 @@ def test_channel_and_return_domain_invariants() -> None:
     for oid, evts in order_events.items():
         if len(evts) > 1:
             assert evts[0]["channel_id"] == "own_app"
+            ordered_evts = sorted(evts, key=lambda r: (r["updated_at"], r["order_event_id"]))
+            # All duplicate retry webhooks must fire on 2026-08-15 KST as 'paid'; final event is confirmed.
+            for dup_evt in ordered_evts[:-1]:
+                dup_upd_kst = datetime.fromisoformat(dup_evt["updated_at"].replace("Z", "+00:00")).astimezone(KST)
+                assert dup_upd_kst.date().isoformat() == "2026-08-15", (
+                    f"PG duplicate webhook on {oid} landed on {dup_upd_kst.date()}"
+                )
+                assert dup_evt["order_status"] == "paid"
+            assert ordered_evts[-1]["order_status"] == "confirmed"
             kst_day = (
                 datetime.fromisoformat(evts[0]["ordered_at"].replace("Z", "+00:00"))
                 .astimezone(KST)
@@ -70,25 +79,103 @@ def test_channel_and_return_domain_invariants() -> None:
             )
             assert kst_day == "2026-08-15", f"Unexpected PG duplicate date on {oid}: {kst_day}"
 
+    snapshot_cutoff_kst = datetime(2026, 9, 30, 23, 59, 59, tzinfo=KST)
+    for order in ds.orders:
+        ord_kst = datetime.fromisoformat(order["ordered_at"].replace("Z", "+00:00")).astimezone(KST)
+        upd_kst = datetime.fromisoformat(order["updated_at"].replace("Z", "+00:00")).astimezone(KST)
+        assert upd_kst <= snapshot_cutoff_kst, f"Order {order['order_id']} updated_at leaked past cutoff: {upd_kst}"
+        assert upd_kst >= ord_kst
+        if order["channel_id"] in OFFLINE_CHANNEL_IDS:
+            assert order["order_status"] != "paid"
+            assert 10 <= ord_kst.hour <= 21
+            assert upd_kst == ord_kst, f"Offline POS order {order['order_id']} should settle immediately"
+
     item_by_id = {i["order_item_id"]: i for i in ds.order_items}
     for item in ds.order_items:
         order = order_by_id[item["order_id"]]
         if item["item_platform_coupon_krw"] > 0:
             assert order["channel_id"] == "naver_smartstore"
+        if order["channel_id"] in OFFLINE_CHANNEL_IDS and order["order_status"] != "canceled":
+            assert item["item_status"] != "canceled"
+        if item["item_status"] in ("confirmed", "returned"):
+            assert item["confirmed_at"] != ""
+            ord_dt = datetime.fromisoformat(order["ordered_at"].replace("Z", "+00:00"))
+            conf_dt = datetime.fromisoformat(item["confirmed_at"].replace("Z", "+00:00"))
+            upd_dt = datetime.fromisoformat(order["updated_at"].replace("Z", "+00:00"))
+            assert conf_dt >= ord_dt
+            assert upd_dt >= conf_dt
+            if order["channel_id"] in OFFLINE_CHANNEL_IDS:
+                assert conf_dt == ord_dt
+        else:
+            assert item["confirmed_at"] == ""
+
+    # Only recall-affected SKU-LIV-001/SKU-LIV-002 orders remain held in 'paid' in August.
+    items_by_oid: dict[str, list[dict]] = defaultdict(list)
+    for item in ds.order_items:
+        items_by_oid[item["order_id"]].append(item)
+    for oid, evts in order_events.items():
+        latest = max(evts, key=lambda r: (r["updated_at"], r["order_event_id"]))
+        ord_kst = datetime.fromisoformat(latest["ordered_at"].replace("Z", "+00:00")).astimezone(KST)
+        if ord_kst.month == 8 and latest["order_status"] == "paid":
+            skus = {i["sku_id"] for i in items_by_oid[oid]}
+            assert skus <= {"SKU-LIV-001", "SKU-LIV-002"}, (
+                f"Non-recalled Aug order {oid} stayed paid past snapshot: {skus}"
+            )
 
     for ret in ds.returns_claims:
         order = order_by_id[ret["order_id"]]
         item = item_by_id[ret["order_item_id"]]
+        ord_dt = datetime.fromisoformat(order["ordered_at"].replace("Z", "+00:00"))
+        conf_dt = datetime.fromisoformat(item["confirmed_at"].replace("Z", "+00:00"))
+        req_dt = datetime.fromisoformat(ret["requested_at"].replace("Z", "+00:00"))
+        assert req_dt >= conf_dt >= ord_dt
         if order["channel_id"] in OFFLINE_CHANNEL_IDS:
             assert ret["return_reason"] != "shipping_delay"
+            req_kst_hour = req_dt.astimezone(KST).hour
+            assert 10 <= req_kst_hour <= 21, (
+                f"Offline return {ret['return_id']} requested outside store hours: {req_dt.astimezone(KST)}"
+            )
         if ret["refund_status"] == "completed":
             assert ret["completed_date"] != ""
+            assert ret["completed_date"] >= req_dt.astimezone(KST).date().isoformat()
         else:
             assert ret["completed_date"] == ""
         assert (
             ret["refund_amount_krw"]
             == item["item_gross_krw"] - item["item_company_coupon_krw"]
         )
+        # No stale Jan-Jul pending returns past 2026-09-30 cutoff (E-Commerce Act Art. 18(2)).
+        if ret["refund_status"] == "pending":
+            req_month = req_dt.astimezone(KST).strftime("%Y-%m")
+            assert req_month in {"2026-08", "2026-09"}, (
+                f"Stale pending return {ret['return_id']} requested in {req_month}"
+            )
+            if req_month == "2026-08":
+                assert ret["return_reason"] == "defective" and ret["claim_severity"] == "high"
+
+    # Zero recall-window (2026-08-25..31) online SKU-LIV-001/002 shipment leakage.
+    for oid, evts in order_events.items():
+        latest = max(evts, key=lambda r: (r["updated_at"], r["order_event_id"]))
+        ord_kst = datetime.fromisoformat(latest["ordered_at"].replace("Z", "+00:00")).astimezone(KST)
+        if (
+            latest["channel_id"] not in OFFLINE_CHANNEL_IDS
+            and "2026-08-25" <= ord_kst.date().isoformat() <= "2026-08-31"
+        ):
+            skus = {i["sku_id"] for i in items_by_oid[oid]}
+            if skus & {"SKU-LIV-001", "SKU-LIV-002"}:
+                assert latest["order_status"] == "paid", (
+                    f"Recalled SKU shipped during recall hold window on {oid}"
+                )
+
+    # Injected defective & VIP recall-hold cohorts have non-uniform clock timestamps (no synthetic periodicity).
+    defective_times = {
+        datetime.fromisoformat(order_by_id[f"ORD-2026-{n:05d}"]["ordered_at"].replace("Z", "+00:00"))
+        .astimezone(KST)
+        .strftime("%H:%M")
+        for n in range(870, 886)
+        if f"ORD-2026-{n:05d}" in order_by_id
+    }
+    assert len(defective_times) >= 8
 
 
 def test_vat_accounting_and_mart_reconciliation() -> None:
@@ -98,6 +185,7 @@ def test_vat_accounting_and_mart_reconciliation() -> None:
 
     truth = ds.expected_ground_truth
     assert truth["kst_utc_boundary_real_orders"] >= 4
+    assert truth["cross_month_confirm_items"] >= 10
     assert truth["pg_webhook_incident_2026_08_15"]["affected_order_count"] == 18
     assert truth["pg_webhook_incident_2026_08_15"]["duplicate_extra_rows"] == 24
     assert truth["pg_webhook_incident_2026_08_15"]["duplicate_gross_inflation_krw"] > 0
@@ -244,6 +332,7 @@ generated:
 verified:
   at: "2026-09-20T01:00:00Z"
   by: "human:finance-controller"
+lob_scope: ["finance"]
 ---
 # Sample
 """,
@@ -326,3 +415,31 @@ def test_agents_schema_dry_run_jsonl_and_write_dataset(tmp_path: Path) -> None:
     assert len(list((gen_dir / "csv").glob("*.csv"))) == 8
     assert len(list((gen_dir / "docs").glob("*.md"))) == 5
     assert (gen_dir / "expected_ground_truth.json").is_file()
+
+
+def test_okf_validator_normalizes_timezone_offsets_to_utc(tmp_path: Path) -> None:
+    tz_dir = tmp_path / "tz_okf"
+    (tz_dir / "policies").mkdir(parents=True)
+    (tz_dir / "index.md").write_text("---\nokf_version: '0.3'\ntitle: 'TZ'\n---\n# TZ\n", encoding="utf-8")
+    (tz_dir / "log.md").write_text("# Log\n## 2026-09-20\n- Init\n", encoding="utf-8")
+    # 10:00+09:00 == 01:00Z, which is EARLIER than verified.at 02:00Z -> must be human-reviewed!
+    (tz_dir / "policies" / "tz.md").write_text(
+        """---
+title: "TZ Offset Policy"
+status: "stable"
+stale_after: "2027-03-31"
+generated:
+  at: "2026-09-20T10:00:00+09:00"
+  by: "agent:okf-curator"
+verified:
+  at: "2026-09-20T02:00:00Z"
+  by: "human:finance-controller"
+lob_scope: ["finance"]
+---
+# TZ Policy
+""",
+        encoding="utf-8",
+    )
+    res = validate_okf_bundle(tz_dir)
+    assert res.errors == []
+    assert res.manifest["documents"][0]["trust_tier"] == "human-reviewed"

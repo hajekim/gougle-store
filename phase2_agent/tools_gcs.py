@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date, datetime
+import threading
+import time
+from collections.abc import Iterable
+from datetime import date, datetime, timezone
 from typing import Any
 
 import yaml
@@ -13,20 +16,89 @@ from google.cloud import storage
 from langchain_core.tools import BaseTool, tool
 
 DEFAULT_GCS_PREFIX = "guoglestore-demo"
-_FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n?(.*)\Z", re.DOTALL)
+DEFAULT_MANIFEST_CACHE_TTL_SECONDS = 120.0
+FALLBACK_SCAN_CACHE_TTL_SECONDS = 60.0
+GCS_READ_TIMEOUT_SECONDS = 15.0
+MAX_GCS_DOC_BYTES = 256 * 1024
+MAX_GCS_LIST_BLOBS = 200
+_MODULE_MANIFEST_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+_MODULE_MANIFEST_CACHE_LOCK = threading.Lock()
+_MODULE_MANIFEST_FETCH_LOCK = threading.Lock()
+_GCS_CLIENT_CACHE: dict[str, Any] = {}
+_GCS_CLIENT_LOCK = threading.Lock()
+
+
+def _get_shared_storage_client(project_id: str) -> Any:
+    with _GCS_CLIENT_LOCK:
+        client = _GCS_CLIENT_CACHE.get(project_id)
+        if client is None:
+            client = storage.Client(project=project_id)
+            _GCS_CLIENT_CACHE[project_id] = client
+        return client
+
+
+def _download_blob_text_bounded(blob: Any, *, max_bytes: int = MAX_GCS_DOC_BYTES) -> str:
+    """Download UTF-8 text from a GCS blob with explicit timeout and byte-size cap."""
+    try:
+        raw_bytes = blob.download_as_bytes(
+            start=0,
+            end=max_bytes,
+            timeout=GCS_READ_TIMEOUT_SECONDS,
+        )
+        if len(raw_bytes) > max_bytes:
+            raise ValueError(
+                f"GCS object exceeds maximum allowed size ({max_bytes} bytes)."
+            )
+        return raw_bytes.decode("utf-8")
+    except (AttributeError, TypeError):
+        try:
+            text = blob.download_as_text(encoding="utf-8", timeout=GCS_READ_TIMEOUT_SECONDS)
+        except TypeError:
+            text = blob.download_as_text(encoding="utf-8")
+        if len(text.encode("utf-8")) > max_bytes:
+            raise ValueError(
+                f"GCS object exceeds maximum allowed size ({max_bytes} bytes)."
+            )
+        return text
+
+
+def _list_blobs_bounded(storage_client: Any, bucket_name: str, *, prefix: str) -> Any:
+    try:
+        return storage_client.list_blobs(
+            bucket_name,
+            prefix=prefix,
+            max_results=MAX_GCS_LIST_BLOBS,
+            timeout=GCS_READ_TIMEOUT_SECONDS,
+        )
+    except TypeError:
+        return list(storage_client.list_blobs(bucket_name, prefix=prefix))[:MAX_GCS_LIST_BLOBS]
+
+
+def clear_manifest_cache() -> None:
+    """Clear the process-level OKF manifest TTL cache (test/operator helper)."""
+    with _MODULE_MANIFEST_CACHE_LOCK:
+        _MODULE_MANIFEST_CACHE.clear()
+_FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?(.*)\Z", re.DOTALL)
 
 
 def _parse_iso_dt(value: Any) -> datetime | None:
     if value is None:
         return None
     if isinstance(value, datetime):
-        return value.replace(tzinfo=None)
+        return (
+            value.astimezone(timezone.utc)
+            if value.tzinfo is not None
+            else value.replace(tzinfo=timezone.utc)
+        )
     if isinstance(value, date):
-        return datetime(value.year, value.month, value.day)
+        return datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
     if not isinstance(value, str):
         return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).replace(tzinfo=None)
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
     except ValueError:
         return None
 
@@ -84,6 +156,7 @@ def evaluate_okf_frontmatter(
             "generated_at": None,
             "verified_at": None,
             "verified_by": None,
+            "lob_scope": [],
             "tags": [],
             "body": raw_text,
         }
@@ -107,6 +180,13 @@ def evaluate_okf_frontmatter(
     stale_date = _parse_iso_date(fm.get("stale_after"))
     is_stale = bool(stale_date is not None and stale_date < ref_day)
 
+    raw_lob_scope = fm.get("lob_scope")
+    lob_scope = (
+        [str(s).strip() for s in raw_lob_scope if str(s).strip()]
+        if isinstance(raw_lob_scope, list)
+        else []
+    )
+
     return {
         "okf_version": fm.get("okf_version"),
         "title": str(fm.get("title", "")),
@@ -118,6 +198,7 @@ def evaluate_okf_frontmatter(
         "generated_at": str(generated.get("at")) if generated.get("at") is not None else None,
         "verified_at": str(verified.get("at")) if verified.get("at") is not None else None,
         "verified_by": verified_by,
+        "lob_scope": lob_scope,
         "tags": fm.get("tags", []),
         "body": body.strip(),
     }
@@ -142,6 +223,9 @@ class GCSToolKit:
         enable_okf: bool = True,
         storage_client: Any | None = None,
         reference_date: date | None = None,
+        allowed_lob_scopes: Iterable[str] | None = None,
+        manifest_cache_ttl_seconds: float = DEFAULT_MANIFEST_CACHE_TTL_SECONDS,
+        use_module_cache: bool | None = None,
     ) -> None:
         if not project_id:
             raise ValueError("project_id is required for GCSToolKit.")
@@ -153,6 +237,15 @@ class GCSToolKit:
         self.enable_okf = enable_okf
         self._storage_client = storage_client
         self.reference_date = reference_date
+        self.allowed_lob_scopes: frozenset[str] | None = (
+            frozenset(s.strip() for s in allowed_lob_scopes if s.strip())
+            if allowed_lob_scopes is not None
+            else None
+        )
+        self.manifest_cache_ttl_seconds = max(0.0, float(manifest_cache_ttl_seconds))
+        self._use_module_cache = (
+            bool(use_module_cache) if use_module_cache is not None else (storage_client is None)
+        )
         self._manifest_cache: dict[str, Any] | None = None
         self.gcs_manifest_loads = 0
         self.gcs_fallback_scans = 0
@@ -160,7 +253,7 @@ class GCSToolKit:
     @property
     def storage_client(self) -> Any:
         if self._storage_client is None:
-            self._storage_client = storage.Client(project=self.project_id)
+            self._storage_client = _get_shared_storage_client(self.project_id)
         return self._storage_client
 
     def _bucket(self) -> Any:
@@ -170,22 +263,56 @@ class GCSToolKit:
         if self._manifest_cache is not None:
             return self._manifest_cache
 
+        cache_key = (self.project_id, self.bucket_name, self.prefix)
+        if self._use_module_cache and self.manifest_cache_ttl_seconds > 0:
+            now = time.monotonic()
+            with _MODULE_MANIFEST_CACHE_LOCK:
+                cached = _MODULE_MANIFEST_CACHE.get(cache_key)
+                if cached is not None and now < cached[0]:
+                    self._manifest_cache = cached[1]
+                    return self._manifest_cache
+
+            with _MODULE_MANIFEST_FETCH_LOCK:
+                now = time.monotonic()
+                with _MODULE_MANIFEST_CACHE_LOCK:
+                    cached = _MODULE_MANIFEST_CACHE.get(cache_key)
+                    if cached is not None and now < cached[0]:
+                        self._manifest_cache = cached[1]
+                        return self._manifest_cache
+                return self._fetch_and_cache_manifest(cache_key)
+
+        return self._fetch_and_cache_manifest(cache_key)
+
+    def _fetch_and_cache_manifest(
+        self, cache_key: tuple[str, str, str]
+    ) -> dict[str, Any]:
         manifest_blob_name = f"{self.prefix}/okf_manifest.json"
         blob = self._bucket().blob(manifest_blob_name)
         try:
-            raw_json = blob.download_as_text(encoding="utf-8")
+            raw_json = _download_blob_text_bounded(blob)
             parsed = json.loads(raw_json)
             if not isinstance(parsed, dict) or not isinstance(parsed.get("documents"), list):
                 raise ValueError("okf_manifest.json has invalid structure.")
             self._manifest_cache = parsed
             self.gcs_manifest_loads += 1
+            if self._use_module_cache and self.manifest_cache_ttl_seconds > 0:
+                with _MODULE_MANIFEST_CACHE_LOCK:
+                    _MODULE_MANIFEST_CACHE[cache_key] = (
+                        time.monotonic() + self.manifest_cache_ttl_seconds,
+                        parsed,
+                    )
             return self._manifest_cache
         except (NotFound, FileNotFoundError, KeyError):
-            return self._fallback_scan_okf_bundle()
+            fallback = self._fallback_scan_okf_bundle()
+            if self._use_module_cache and self.manifest_cache_ttl_seconds > 0:
+                ttl = min(self.manifest_cache_ttl_seconds, FALLBACK_SCAN_CACHE_TTL_SECONDS)
+                with _MODULE_MANIFEST_CACHE_LOCK:
+                    _MODULE_MANIFEST_CACHE[cache_key] = (time.monotonic() + ttl, fallback)
+            return fallback
 
     def _fallback_scan_okf_bundle(self) -> dict[str, Any]:
         bundle_prefix = f"{self.prefix}/okf_bundle/"
-        blobs = self.storage_client.list_blobs(self.bucket_name, prefix=bundle_prefix)
+        blobs = _list_blobs_bounded(self.storage_client, self.bucket_name, prefix=bundle_prefix)
         documents: list[dict[str, Any]] = []
         navigation: list[dict[str, Any]] = []
         tiers: set[str] = set()
@@ -202,7 +329,7 @@ class GCSToolKit:
                 navigation.append({"path": rel_path, "role": role})
                 continue
             meta = evaluate_okf_frontmatter(
-                blob.download_as_text(encoding="utf-8"),
+                _download_blob_text_bounded(blob),
                 reference_date=self.reference_date,
             )
             tiers.add(meta["trust_tier"])
@@ -218,6 +345,7 @@ class GCSToolKit:
                     "generated_at": meta["generated_at"],
                     "verified_at": meta["verified_at"],
                     "verified_by": meta["verified_by"],
+                    "lob_scope": meta["lob_scope"],
                     "tags": meta["tags"],
                 }
             )
@@ -236,7 +364,7 @@ class GCSToolKit:
     def list_docs(self) -> dict[str, Any]:
         """List raw Markdown documents under {prefix}/docs/."""
         docs_prefix = f"{self.prefix}/docs/"
-        blobs = self.storage_client.list_blobs(self.bucket_name, prefix=docs_prefix)
+        blobs = _list_blobs_bounded(self.storage_client, self.bucket_name, prefix=docs_prefix)
         names = sorted(
             blob.name[len(docs_prefix) :]
             for blob in blobs
@@ -251,22 +379,38 @@ class GCSToolKit:
             safe_name = safe_name[len("docs/") :]
         blob = self._bucket().blob(f"{self.prefix}/docs/{safe_name}")
         try:
-            content = blob.download_as_text(encoding="utf-8")
+            content = _download_blob_text_bounded(blob)
         except (NotFound, FileNotFoundError, KeyError):
             return {"ok": False, "error": f"Document not found: {safe_name}"}
+        except ValueError as err:
+            return {"ok": False, "error": str(err)}
         return {"ok": True, "doc_name": safe_name, "content": content}
 
+    def _in_lob_scope(self, entry_scopes: Any) -> bool:
+        if self.allowed_lob_scopes is None:
+            return True
+        if not isinstance(entry_scopes, list) or not entry_scopes:
+            return False
+        return bool(set(str(s).strip() for s in entry_scopes) & self.allowed_lob_scopes)
+
     def list_okf_bundle(
-        self, status_filter: str = "", trust_tier_filter: str = ""
+        self,
+        status_filter: str = "",
+        trust_tier_filter: str = "",
+        lob_scope_filter: str = "",
     ) -> dict[str, Any]:
         """Return OKF v0.3 document index from cached okf_manifest.json with live staleness."""
         manifest = self._load_okf_manifest()
         ref_day = self.reference_date or date.today()
         docs: list[dict[str, Any]] = []
         for entry in manifest.get("documents", []):
+            if not self._in_lob_scope(entry.get("lob_scope")):
+                continue
             if status_filter and entry.get("status") != status_filter:
                 continue
             if trust_tier_filter and entry.get("trust_tier") != trust_tier_filter:
+                continue
+            if lob_scope_filter and lob_scope_filter not in (entry.get("lob_scope") or []):
                 continue
             stale_date = _parse_iso_date(entry.get("stale_after"))
             enriched = dict(entry)
@@ -285,11 +429,22 @@ class GCSToolKit:
             safe_path = safe_path[len("okf_bundle/") :]
         blob = self._bucket().blob(f"{self.prefix}/okf_bundle/{safe_path}")
         try:
-            raw_text = blob.download_as_text(encoding="utf-8")
+            raw_text = _download_blob_text_bounded(blob)
         except (NotFound, FileNotFoundError, KeyError):
             return {"ok": False, "error": f"OKF concept not found: {safe_path}"}
+        except ValueError as err:
+            return {"ok": False, "error": str(err)}
 
         meta = evaluate_okf_frontmatter(raw_text, reference_date=self.reference_date)
+        if not self._in_lob_scope(meta["lob_scope"]):
+            return {
+                "ok": False,
+                "error": (
+                    f"OKF concept {safe_path!r} (lob_scope={meta['lob_scope']}) is outside "
+                    f"allowed LoB scopes ({sorted(self.allowed_lob_scopes)})."
+                ),
+            }
+
         warning: str | None = None
         if meta["status"] == "deprecated":
             warning = (
@@ -314,6 +469,7 @@ class GCSToolKit:
             "superseded_by": meta["superseded_by"],
             "stale_after": meta["stale_after"],
             "verified_by": meta["verified_by"],
+            "lob_scope": meta["lob_scope"],
             "governance_warning": warning,
             "body": meta["body"],
         }

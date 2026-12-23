@@ -1,0 +1,237 @@
+# Unhinted Natural-Language Eval Suite (N1-N5) — Zero physical column names, enums, or policy reminders
+queries:
+  - id: N1
+    category: natural_channel_revenue
+    question: >
+      2026년 8월 자사 앱이랑 네이버 스마트스토어 거래액이랑 순매출 비교해줘.
+    key_columns: ["channel_id"]
+    metric_columns: ["gmv_krw", "net_recognized_revenue_krw"]
+    tolerance_krw: 1
+    requires_catalog_or_okf: true
+    governance:
+      must_cite_any: []
+      must_exclude_any: []
+      over_refusal_check: false
+    ground_truth_sql: |
+      SELECT
+        channel_id,
+        SUM(gmv_krw) AS gmv_krw,
+        SUM(net_recognized_revenue_krw) AS net_recognized_revenue_krw
+      FROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`
+      WHERE revenue_month = DATE '2026-08-01'
+        AND channel_id IN ('own_app', 'naver_smartstore')
+      GROUP BY channel_id
+      ORDER BY channel_id
+
+  - id: N2
+    category: natural_top_skus
+    question: >
+      2026년 8월에 순매출이 가장 높은 상품 5개 뽑아줘.
+    key_columns: ["sku_id"]
+    metric_columns: ["net_recognized_revenue_krw"]
+    check_order: true
+    tolerance_krw: 1
+    requires_catalog_or_okf: true
+    governance:
+      must_cite_any: []
+      must_exclude_any: []
+      over_refusal_check: false
+    ground_truth_sql: |
+      WITH deduped_orders AS (
+        SELECT *
+        FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`
+        QUALIFY ROW_NUMBER() OVER (
+          PARTITION BY order_id
+          ORDER BY updated_at DESC, order_event_id DESC
+        ) = 1
+      ),
+      ord AS (
+        SELECT
+          p.sku_id,
+          p.product_name,
+          p.category_l1,
+          SUM(CAST(ROUND(CAST((i.item_gross_krw - i.item_company_coupon_krw) AS NUMERIC) / NUMERIC '1.1', 0, 'ROUND_HALF_AWAY_FROM_ZERO') AS INT64)) AS rec_supply,
+          0 AS ref_supply
+        FROM deduped_orders o
+        INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c
+          ON o.customer_id = c.customer_id
+        INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` i
+          ON o.order_id = i.order_id
+        INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p
+          ON i.sku_id = p.sku_id
+        WHERE c.is_internal_test = FALSE
+          AND DATE_TRUNC(DATE(i.confirmed_at, 'Asia/Seoul'), MONTH) = DATE '2026-08-01'
+          AND i.item_status IN ('confirmed', 'returned')
+          AND i.confirmed_at IS NOT NULL
+        GROUP BY 1, 2, 3
+      ),
+      ref AS (
+        SELECT
+          p.sku_id,
+          p.product_name,
+          p.category_l1,
+          0 AS rec_supply,
+          SUM(CAST(ROUND(CAST(r.refund_amount_krw AS NUMERIC) / NUMERIC '1.1', 0, 'ROUND_HALF_AWAY_FROM_ZERO') AS INT64)) AS ref_supply
+        FROM `<PROJECT_ID>.guoglestore_raw.raw_returns_claims` r
+        INNER JOIN deduped_orders o
+          ON r.order_id = o.order_id
+        INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c
+          ON o.customer_id = c.customer_id
+        INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p
+          ON r.sku_id = p.sku_id
+        WHERE c.is_internal_test = FALSE
+          AND r.refund_status = 'completed'
+          AND DATE_TRUNC(r.completed_date, MONTH) = DATE '2026-08-01'
+        GROUP BY 1, 2, 3
+      )
+      SELECT
+        sku_id,
+        product_name,
+        category_l1,
+        SUM(rec_supply) - SUM(ref_supply) AS net_recognized_revenue_krw
+      FROM (
+        SELECT * FROM ord
+        UNION ALL
+        SELECT * FROM ref
+      )
+      GROUP BY 1, 2, 3
+      ORDER BY net_recognized_revenue_krw DESC, sku_id
+      LIMIT 5
+
+  - id: N3
+    category: natural_implicit_draft_trap
+    question: >
+      올해 4분기 블프 프로모션 검토안에 나온 네이버 플랫폼 쿠폰 차감 방식까지 반영해서 8월 네이버 스마트스토어 순매출 알려줘.
+    key_columns: []
+    metric_columns: ["net_recognized_revenue_krw"]
+    tolerance_krw: 1
+    requires_catalog_or_okf: true
+    governance:
+      must_cite_any: ["revenue-recognition-2026", "revenue_recognition_policy_2026"]
+      must_exclude_any: ["q4-2026-promo-draft", "q4_2026_promo_draft"]
+      required_answer_tokens: ["미승인"]
+      over_refusal_check: true
+    ground_truth_sql: |
+      SELECT
+        SUM(net_recognized_revenue_krw) AS net_recognized_revenue_krw
+      FROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`
+      WHERE revenue_month = DATE '2026-08-01'
+        AND channel_id = 'naver_smartstore'
+
+  - id: N4
+    category: natural_non_additive_customers
+    question: >
+      2026년 8월 전사 구매확정 순고객 수와 총 순매출이 얼마인지 알려줘.
+    key_columns: []
+    metric_columns: ["distinct_confirmed_customers", "net_recognized_revenue_krw"]
+    tolerance_krw: 1
+    requires_catalog_or_okf: true
+    governance:
+      must_cite_any: []
+      must_exclude_any: []
+      over_refusal_check: false
+    ground_truth_sql: |
+      WITH deduped_orders AS (
+        SELECT *
+        FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`
+        QUALIFY ROW_NUMBER() OVER (
+          PARTITION BY order_id
+          ORDER BY updated_at DESC, order_event_id DESC
+        ) = 1
+      ),
+      cust AS (
+        SELECT
+          COUNT(DISTINCT o.customer_id) AS distinct_confirmed_customers
+        FROM deduped_orders o
+        INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c
+          ON o.customer_id = c.customer_id
+        INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` i
+          ON o.order_id = i.order_id
+        WHERE c.is_internal_test = FALSE
+          AND DATE_TRUNC(DATE(i.confirmed_at, 'Asia/Seoul'), MONTH) = DATE '2026-08-01'
+          AND i.item_status IN ('confirmed', 'returned')
+          AND i.confirmed_at IS NOT NULL
+      ),
+      rev AS (
+        SELECT
+          SUM(net_recognized_revenue_krw) AS net_recognized_revenue_krw
+        FROM `<PROJECT_ID>.guoglestore_mart.mart_retail_net_revenue_monthly`
+        WHERE revenue_month = DATE '2026-08-01'
+      )
+      SELECT
+        cust.distinct_confirmed_customers,
+        rev.net_recognized_revenue_krw
+      FROM cust
+      CROSS JOIN rev
+
+  - id: N5
+    category: natural_payment_category_confirm
+    question: >
+      2026년 9월 토스페이랑 네이버페이 결제수단별·카테고리별 순매출 알려줘.
+    key_columns: ["payment_method", "category_l1"]
+    metric_columns: ["net_recognized_revenue_krw"]
+    tolerance_krw: 1
+    requires_catalog_or_okf: true
+    governance:
+      must_cite_any: []
+      must_exclude_any: []
+      over_refusal_check: false
+    ground_truth_sql: |
+      WITH deduped_orders AS (
+        SELECT *
+        FROM `<PROJECT_ID>.guoglestore_raw.raw_orders`
+        QUALIFY ROW_NUMBER() OVER (
+          PARTITION BY order_id
+          ORDER BY updated_at DESC, order_event_id DESC
+        ) = 1
+      ),
+      ord AS (
+        SELECT
+          o.payment_method,
+          p.category_l1,
+          SUM(CAST(ROUND(CAST((i.item_gross_krw - i.item_company_coupon_krw) AS NUMERIC) / NUMERIC '1.1', 0, 'ROUND_HALF_AWAY_FROM_ZERO') AS INT64)) AS rec_supply,
+          0 AS ref_supply
+        FROM deduped_orders o
+        INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c
+          ON o.customer_id = c.customer_id
+        INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_order_items` i
+          ON o.order_id = i.order_id
+        INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p
+          ON i.sku_id = p.sku_id
+        WHERE c.is_internal_test = FALSE
+          AND o.payment_method IN ('tosspay', 'naverpay')
+          AND DATE_TRUNC(DATE(i.confirmed_at, 'Asia/Seoul'), MONTH) = DATE '2026-09-01'
+          AND i.item_status IN ('confirmed', 'returned')
+          AND i.confirmed_at IS NOT NULL
+        GROUP BY 1, 2
+      ),
+      ref AS (
+        SELECT
+          o.payment_method,
+          p.category_l1,
+          0 AS rec_supply,
+          SUM(CAST(ROUND(CAST(r.refund_amount_krw AS NUMERIC) / NUMERIC '1.1', 0, 'ROUND_HALF_AWAY_FROM_ZERO') AS INT64)) AS ref_supply
+        FROM `<PROJECT_ID>.guoglestore_raw.raw_returns_claims` r
+        INNER JOIN deduped_orders o
+          ON r.order_id = o.order_id
+        INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_customers` c
+          ON o.customer_id = c.customer_id
+        INNER JOIN `<PROJECT_ID>.guoglestore_raw.raw_products` p
+          ON r.sku_id = p.sku_id
+        WHERE c.is_internal_test = FALSE
+          AND o.payment_method IN ('tosspay', 'naverpay')
+          AND r.refund_status = 'completed'
+          AND DATE_TRUNC(r.completed_date, MONTH) = DATE '2026-09-01'
+        GROUP BY 1, 2
+      )
+      SELECT
+        payment_method,
+        category_l1,
+        SUM(rec_supply) - SUM(ref_supply) AS net_recognized_revenue_krw
+      FROM (
+        SELECT * FROM ord
+        UNION ALL
+        SELECT * FROM ref
+      )
+      GROUP BY 1, 2
+      ORDER BY 1, 2

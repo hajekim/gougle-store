@@ -52,6 +52,8 @@ def build_agent_payload(
     display_name: str | None = None,
     description: str | None = None,
     lob_profile: str = "all",
+    sharing_scope: str | None = None,
+    auth_resource: str = "",
 ) -> dict[str, Any]:
     """Build the Discovery Engine v1alpha Agent resource using a2aAgentDefinition (v0.3.0)."""
     card = build_v03_agent_card(base_url=cloud_run_url, lob_profile=lob_profile)
@@ -67,6 +69,14 @@ def build_agent_payload(
     )
     card["name"] = resolved_display_name
     card["description"] = resolved_description
+    resolved_scope = (
+        sharing_scope.strip().upper()
+        if sharing_scope and sharing_scope.strip()
+        else ("SPECIFIC_USERS" if lob_profile == "ops" else "ALL_USERS")
+    )
+    auth_config: dict[str, Any] = {}
+    if auth_resource.strip():
+        auth_config["toolAuthorizations"] = [auth_resource.strip()]
     return {
         "displayName": resolved_display_name,
         "description": resolved_description,
@@ -74,11 +84,11 @@ def build_agent_payload(
         "a2aAgentDefinition": {
             "jsonAgentCard": json.dumps(card, ensure_ascii=False, indent=2),
         },
-        "authorizationConfig": {},
-        "sharingConfig": {"scope": "ALL_USERS"},
+        "authorizationConfig": auth_config,
+        "sharingConfig": {"scope": resolved_scope},
         "agentInvocationSpec": {"invocationMode": "AUTOMATIC"},
         "published": True,
-        "shared": True,
+        "shared": resolved_scope == "ALL_USERS",
     }
 
 
@@ -91,6 +101,8 @@ def register_or_update_agent(
     description: str | None = None,
     location: str = DEFAULT_LOCATION,
     lob_profile: str = "all",
+    sharing_scope: str | None = None,
+    auth_resource: str = "",
 ) -> dict[str, Any]:
     """Create or patch the GuogleStore A2A agent in the target Gemini Enterprise app."""
     token = _get_access_token()
@@ -105,8 +117,11 @@ def register_or_update_agent(
         display_name=display_name,
         description=description,
         lob_profile=lob_profile,
+        sharing_scope=sharing_scope,
+        auth_resource=auth_resource,
     )
     resolved_display_name = payload["displayName"]
+    resolved_scope = payload["sharingConfig"]["scope"]
 
     with httpx.Client(timeout=30.0) as client:
         list_resp = client.get(base_url, headers=headers)
@@ -121,8 +136,8 @@ def register_or_update_agent(
             agent_name = existing["name"]
             patch_url = (
                 f"https://discoveryengine.googleapis.com/v1alpha/{agent_name}"
-                "?updateMask=displayName,description,a2aAgentDefinition,sharingConfig,"
-                "agentInvocationSpec,state,published,shared"
+                "?updateMask=displayName,description,a2aAgentDefinition,authorizationConfig,"
+                "sharingConfig,agentInvocationSpec,state,published,shared"
             )
             resp = client.patch(patch_url, headers=headers, json=payload)
             resp.raise_for_status()
@@ -145,8 +160,8 @@ def register_or_update_agent(
                 json={
                     "state": "ENABLED",
                     "published": True,
-                    "shared": True,
-                    "sharingConfig": {"scope": "ALL_USERS"},
+                    "shared": resolved_scope == "ALL_USERS",
+                    "sharingConfig": {"scope": resolved_scope},
                 },
             )
             if patch_resp.is_success:
@@ -207,6 +222,17 @@ def main() -> None:
         "--location",
         default=os.environ.get("GEMINI_ENTERPRISE_LOCATION", DEFAULT_LOCATION),
     )
+    parser.add_argument(
+        "--sharing-scope",
+        choices=["ALL_USERS", "SPECIFIC_USERS"],
+        default=os.environ.get("GEMINI_ENTERPRISE_SHARING_SCOPE", ""),
+        help="Sharing scope (defaults to SPECIFIC_USERS for ops, ALL_USERS for finance/all).",
+    )
+    parser.add_argument(
+        "--auth-resource",
+        default=os.environ.get("GEMINI_ENTERPRISE_AUTH_RESOURCE", ""),
+        help="Optional Discovery Engine OAuth 2.0 3LO Authorization resource name.",
+    )
     args = parser.parse_args()
 
     if not args.project_id:
@@ -223,6 +249,8 @@ def main() -> None:
         display_name=args.display_name or None,
         location=args.location,
         lob_profile=args.lob_profile,
+        sharing_scope=args.sharing_scope or None,
+        auth_resource=args.auth_resource,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

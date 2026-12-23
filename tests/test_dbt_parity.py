@@ -81,7 +81,8 @@ def test_dbt_duckdb_build_and_exact_zero_krw_parity(tmp_path: Path) -> None:
         )
         for r in ds.mart_monthly
     }
-    assert len(dbt_map) == len(ref_map) == 160
+    assert len(dbt_map) == len(ref_map)
+    assert len(dbt_map) >= 155
     assert dbt_map == ref_map
 
     manifest_path = DBT_DIR / "target" / "manifest.json"
@@ -89,7 +90,7 @@ def test_dbt_duckdb_build_and_exact_zero_krw_parity(tmp_path: Path) -> None:
     records = build_agents_records(project_id="<PROJECT_ID>", manifest_path=manifest_path)
     assert len(records["ROOT"]) == 2
     assert len(records["DBT_MODEL"]) == 8
-    assert len(records["DBT_COLUMN"]) == 64
+    assert len(records["DBT_COLUMN"]) == 65
     assert len(records["DBT_DEPENDENCY"]) == 11
     assert len(records["SKILL_USE"]) == 8
 

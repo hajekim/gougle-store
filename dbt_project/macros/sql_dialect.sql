@@ -16,9 +16,9 @@
 
 {% macro round_vat_supply(amount_expr) -%}
   {%- if target.type == 'bigquery' -%}
-    CAST(ROUND(CAST({{ amount_expr }} AS FLOAT64) / 1.1) AS INT64)
+    CAST(ROUND(CAST({{ amount_expr }} AS NUMERIC) / NUMERIC '1.1', 0, 'ROUND_HALF_AWAY_FROM_ZERO') AS INT64)
   {%- else -%}
-    CAST(ROUND(CAST({{ amount_expr }} AS DOUBLE) / 1.1, 0) AS BIGINT)
+    CAST(ROUND(CAST({{ amount_expr }} AS DECIMAL(18, 4)) / DECIMAL '1.1', 0) AS BIGINT)
   {%- endif -%}
 {%- endmacro %}
 

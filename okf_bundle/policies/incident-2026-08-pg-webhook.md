@@ -21,7 +21,7 @@ tags: ["incident", "pg_webhook", "own_app", "dedupe"]
 
 ## 1. 정량 영향 규모
 - 영향 주문 수: **18건**
-- 중복 추가 적재 행 수: **24행** (동일 `order_id`, 상이한 `order_event_id` 및 후행 `updated_at`)
+- 중복 추가 적재 행 수: **24행** (동일 `order_id`, 2026-08-15 결제 시점 `paid` 웹훅 중복 24행 + 후행 `confirmed` 최신 이벤트 1행으로 상이한 `order_event_id` 및 `updated_at` 보유)
 - `raw_orders` 미중복제거 합산 시 `gross_order_amount_krw` 과대계상액: **4,535,000 KRW**
 - `raw_orders × raw_order_items` 미중복제거 조인 팬아웃 시 GMV 과대계상액: **4,535,000 KRW**[^1]
 
