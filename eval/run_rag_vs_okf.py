@@ -766,6 +766,7 @@ def _invoke_live_llm(
     llm: ChatGoogleGenerativeAI,
     question: str,
     context: str,
+    model_id: str = DEFAULT_MODEL_ID,
 ) -> dict[str, Any]:
     """Invoke Gemini Flash on a single context and record exact tokens, latency, and cost."""
     callback = AuditCallbackHandler()
@@ -787,7 +788,9 @@ def _invoke_live_llm(
     else:
         answer_text = str(content).strip()
 
-    cost_usd = estimate_cost_usd(callback.input_tokens, callback.output_tokens)
+    cost_usd = estimate_cost_usd(
+        callback.input_tokens, callback.output_tokens, model_id=model_id
+    )
     return {
         "answer_text": answer_text,
         "latency_ms": latency_ms,
@@ -1004,18 +1007,25 @@ def run_comparison(
             iso_token_ctx = format_filtered_noticed_context(iso_token_top, lifecycle_notices)
             okf_ctx = format_okf_governed_context(okf_top, lifecycle_notices)
 
-            naive_llm = _invoke_live_llm(llm=llm, question=q_spec.question, context=naive_ctx)
+            naive_llm = _invoke_live_llm(
+                llm=llm, question=q_spec.question, context=naive_ctx, model_id=llm_model
+            )
             naive_eval = evaluate_governance_answer(q_spec.query_id, naive_llm["answer_text"])
             naive_llm.update(naive_eval)
             record["naive_rag"]["llm"] = naive_llm
 
-            filtered_llm = _invoke_live_llm(llm=llm, question=q_spec.question, context=filtered_ctx)
+            filtered_llm = _invoke_live_llm(
+                llm=llm, question=q_spec.question, context=filtered_ctx, model_id=llm_model
+            )
             filtered_eval = evaluate_governance_answer(q_spec.query_id, filtered_llm["answer_text"])
             filtered_llm.update(filtered_eval)
             record["filtered_rag"]["llm"] = filtered_llm
 
             filtered_noticed_llm = _invoke_live_llm(
-                llm=llm, question=q_spec.question, context=filtered_noticed_ctx
+                llm=llm,
+                question=q_spec.question,
+                context=filtered_noticed_ctx,
+                model_id=llm_model,
             )
             filtered_noticed_eval = evaluate_governance_answer(
                 q_spec.query_id, filtered_noticed_llm["answer_text"]
@@ -1024,7 +1034,10 @@ def run_comparison(
             record["filtered_noticed_rag"]["llm"] = filtered_noticed_llm
 
             filtered_dedup_llm = _invoke_live_llm(
-                llm=llm, question=q_spec.question, context=filtered_dedup_ctx
+                llm=llm,
+                question=q_spec.question,
+                context=filtered_dedup_ctx,
+                model_id=llm_model,
             )
             filtered_dedup_eval = evaluate_governance_answer(
                 q_spec.query_id, filtered_dedup_llm["answer_text"]
@@ -1033,7 +1046,10 @@ def run_comparison(
             record["filtered_dedup_rag"]["llm"] = filtered_dedup_llm
 
             iso_token_llm = _invoke_live_llm(
-                llm=llm, question=q_spec.question, context=iso_token_ctx
+                llm=llm,
+                question=q_spec.question,
+                context=iso_token_ctx,
+                model_id=llm_model,
             )
             iso_token_eval = evaluate_governance_answer(
                 q_spec.query_id, iso_token_llm["answer_text"]
@@ -1041,7 +1057,9 @@ def run_comparison(
             iso_token_llm.update(iso_token_eval)
             record["iso_token_chunk_rag"]["llm"] = iso_token_llm
 
-            okf_llm = _invoke_live_llm(llm=llm, question=q_spec.question, context=okf_ctx)
+            okf_llm = _invoke_live_llm(
+                llm=llm, question=q_spec.question, context=okf_ctx, model_id=llm_model
+            )
             okf_eval = evaluate_governance_answer(q_spec.query_id, okf_llm["answer_text"])
             okf_llm.update(okf_eval)
             record["okf_v03"]["llm"] = okf_llm

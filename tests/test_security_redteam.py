@@ -2321,81 +2321,188 @@ def test_round5_iap_es256_lease_retention_live_fail_closed_and_schema_hygiene(
     ts_us = _format_optional_ts(datetime(2026, 8, 20, 12, 0, 1, 654321, tzinfo=timezone.utc))
     assert ts_us == "2026-08-20T12:00:01.654321Z"
 
-    # R13 P0-1 regression: email-less ES256 Cloud IAP JWT rejected (401) on BOTH POST / (JSON-RPC) and /message:send
+    # R13 P0-1 regression: email-less ES256 Cloud IAP JWT rejected (401) while email-bearing ES256 IAP JWT
+    # succeeds (200) on BOTH POST / (JSON-RPC) and POST /message:send using the real kid-indexed JWKS shape.
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
     ec_priv = ec.generate_private_key(ec.SECP256R1())
     ec_nums = ec_priv.public_key().public_numbers()
-    ec_jwk = {
-        "keys": [
-            {
-                "kid": "iap-ec-1",
-                "kty": "EC",
-                "crv": "P-256",
-                "x": _b64url_encode(ec_nums.x.to_bytes(32, "big")),
-                "y": _b64url_encode(ec_nums.y.to_bytes(32, "big")),
-            }
-        ]
+    ec_jwks_by_kid = {
+        "iap-ec-1": {
+            "kid": "iap-ec-1",
+            "kty": "EC",
+            "crv": "P-256",
+            "x": _b64url_encode(ec_nums.x.to_bytes(32, "big")),
+            "y": _b64url_encode(ec_nums.y.to_bytes(32, "big")),
+        }
     }
     iap_hdr = _b64url_encode(json.dumps({"alg": "ES256", "kid": "iap-ec-1"}).encode("utf-8"))
     iap_aud = "/projects/12345/global/backendServices/67890"
-    iap_pay = _b64url_encode(
-        json.dumps(
-            {
-                "iss": "https://cloud.google.com/iap",
-                "aud": iap_aud,
-                "sub": "accounts.google.com:no-email-sub",
-                "exp": int(time.time()) + 300,
-            }
-        ).encode("utf-8")
+
+    def _mint_es256_iap(claims: dict[str, Any]) -> str:
+        pay = _b64url_encode(json.dumps(claims).encode("utf-8"))
+        signing = f"{iap_hdr}.{pay}".encode("ascii")
+        r_v, s_v = decode_dss_signature(ec_priv.sign(signing, ec.ECDSA(hashes.SHA256())))
+        sig = _b64url_encode(r_v.to_bytes(32, "big") + s_v.to_bytes(32, "big"))
+        return f"{iap_hdr}.{pay}.{sig}"
+
+    no_email_iap_jwt = _mint_es256_iap(
+        {
+            "iss": "https://cloud.google.com/iap",
+            "aud": iap_aud,
+            "sub": "accounts.google.com:no-email-sub",
+            "exp": int(time.time()) + 300,
+        }
     )
-    iap_signing = f"{iap_hdr}.{iap_pay}".encode("ascii")
-    r_val, s_val = decode_dss_signature(ec_priv.sign(iap_signing, ec.ECDSA(hashes.SHA256())))
-    iap_sig = _b64url_encode(r_val.to_bytes(32, "big") + s_val.to_bytes(32, "big"))
-    no_email_iap_jwt = f"{iap_hdr}.{iap_pay}.{iap_sig}"
+    with_email_iap_jwt = _mint_es256_iap(
+        {
+            "iss": "https://cloud.google.com/iap",
+            "aud": iap_aud,
+            "sub": "accounts.google.com:with-email-sub",
+            "email": "ops-user@guoglestore.internal",
+            "exp": int(time.time()) + 300,
+        }
+    )
 
     monkeypatch.setenv("CLOUD_IAP_AUDIENCE", iap_aud)
     monkeypatch.setenv("REQUIRE_VERIFIED_REQUESTER_IDENTITY", "1")
-    monkeypatch.setattr(a2a_mod, "_fetch_iap_jwks", lambda force_refresh=False: ec_jwk)
+    monkeypatch.setattr(a2a_mod, "_fetch_iap_jwks", lambda force_refresh=False: ec_jwks_by_kid)
     try:
         iap_ops_app = create_a2a_asgi_app(lob_profile="ops")
 
-        async def _check_iap_jsonrpc_and_rest() -> tuple[int, int, int]:
+        async def _check_iap_jsonrpc_and_rest() -> tuple[int, int, int, int, int]:
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=iap_ops_app),
                 base_url="https://ops.internal",
             ) as client:
-                rpc_res = await client.post(
+                rpc_no_email = await client.post(
                     "/",
                     headers={"X-Goog-IAP-JWT-Assertion": no_email_iap_jwt},
                     json={
                         "jsonrpc": "2.0",
                         "id": "iap-no-email-1",
                         "method": "message/send",
-                        "params": {"message": {"role": "user", "parts": [{"kind": "text", "text": "hi"}]}},
+                        "params": {"message": {"role": "user", "parts": [{"kind": "text", "text": "SKU-ELEC-001 blast radius"}]}},
                     },
                 )
-                rest_res = await client.post(
+                rest_no_email = await client.post(
                     "/message:send",
                     headers={"X-Goog-IAP-JWT-Assertion": no_email_iap_jwt},
-                    json={"message": {"role": "ROLE_USER", "parts": [{"text": "hi"}]}},
+                    json={"message": {"role": "ROLE_USER", "parts": [{"text": "SKU-ELEC-001 blast radius"}]}},
+                )
+                rpc_ok = await client.post(
+                    "/",
+                    headers={"X-Goog-IAP-JWT-Assertion": with_email_iap_jwt},
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": "iap-ok-1",
+                        "method": "message/send",
+                        "params": {
+                            "message": {
+                                "messageId": "iap-rpc-ok-1",
+                                "role": "user",
+                                "parts": [{"kind": "text", "text": "SKU-ELEC-001 blast radius"}],
+                            }
+                        },
+                    },
+                )
+                rest_ok = await client.post(
+                    "/message:send",
+                    headers={"X-Goog-IAP-JWT-Assertion": with_email_iap_jwt},
+                    json={
+                        "message": {
+                            "messageId": "iap-rest-ok-1",
+                            "role": "ROLE_USER",
+                            "parts": [{"text": "SKU-ELEC-001 blast radius"}],
+                        }
+                    },
                 )
                 bad_utf8 = await client.post(
                     "/",
                     content=b"\xff\xfe",
                     headers={"Content-Type": "application/json"},
                 )
-                return rpc_res.status_code, rest_res.status_code, bad_utf8.status_code
+                return (
+                    rpc_no_email.status_code,
+                    rest_no_email.status_code,
+                    rpc_ok.status_code,
+                    rest_ok.status_code,
+                    bad_utf8.status_code,
+                )
 
-        rpc_code, rest_code, bad_utf8_code = asyncio.run(_check_iap_jsonrpc_and_rest())
+        rpc_code, rest_code, rpc_ok_code, rest_ok_code, bad_utf8_code = asyncio.run(
+            _check_iap_jsonrpc_and_rest()
+        )
         assert rpc_code == 401
         assert rest_code == 401
+        assert rpc_ok_code == 200
+        assert rest_ok_code == 200
         assert bad_utf8_code == 400
     finally:
         monkeypatch.delenv("CLOUD_IAP_AUDIENCE", raising=False)
         monkeypatch.delenv("REQUIRE_VERIFIED_REQUESTER_IDENTITY", raising=False)
+
+    # Non-IAP require_email=False uses sub consistently so an email-bearing requester token matches a sub-only approver token
+    mixed_verifier = SignedJwtApproverVerifier("r13-mixed-claim-secret", require_email=False)
+    mixed_req_tok = mint_approver_jwt(
+        subject="same_emp_sub",
+        roles=["md-lead"],
+        secret="r13-mixed-claim-secret",
+        email="same_emp@guoglestore.internal",
+    )
+    mixed_scope = {"headers": [(b"x-end-user-authorization", f"Bearer {mixed_req_tok}".encode("ascii"))]}
+    assert _extract_requester_subject(mixed_scope, mixed_verifier, require_email=False) == "same_emp_sub"
+    assert _extract_requester_subject(mixed_scope, mixed_verifier, require_email=True) == "same_emp@guoglestore.internal"
+
+    # HTTP-level cross-entity setoff RBAC escalation on ops-executor (md-lead -> 403, legal-counsel -> 200)
+    http_cross_store = ActionProposalStore(":memory:")
+    try:
+        http_cross_draft, _ = propose_settlement_hold(
+            http_cross_store,
+            supplier_id="SUP-SUB-02",
+            hold_amount_krw=10_000_000,
+            reason="HTTP cross-entity escalation test",
+            evidence_query_id="EV-HTTP-CROSS-1",
+            idempotency_key="idem-http-cross-1",
+            proposed_by="ops-proposer",
+            policy_ref="policies/supply-recall-settlement-hold.md",
+            cross_entity_setoff_review_required=True,
+        )
+        http_cross_app = create_a2a_asgi_app(
+            lob_profile="ops-executor",
+            approver_verifier=SignedJwtApproverVerifier("r13-http-cross-secret"),
+            executor_action_store=http_cross_store,
+            action_executor=StubActionExecutor(),
+        )
+        md_tok = mint_approver_jwt(subject="md_1", roles=["md-lead"], secret="r13-http-cross-secret")
+        legal_tok = mint_approver_jwt(
+            subject="legal_1", roles=["legal-counsel"], secret="r13-http-cross-secret"
+        )
+
+        async def _check_http_cross_entity() -> tuple[int, int]:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=http_cross_app),
+                base_url="https://ops-exec.internal",
+            ) as client:
+                r_md = await client.post(
+                    f"/actions/{http_cross_draft.proposal_id}/decision",
+                    headers={"X-Approver-Authorization": f"Bearer {md_tok}"},
+                    json={"approved": True},
+                )
+                r_legal = await client.post(
+                    f"/actions/{http_cross_draft.proposal_id}/decision",
+                    headers={"X-Approver-Authorization": f"Bearer {legal_tok}"},
+                    json={"approved": True},
+                )
+                return r_md.status_code, r_legal.status_code
+
+        md_http_code, legal_http_code = asyncio.run(_check_http_cross_entity())
+        assert md_http_code == 403
+        assert legal_http_code == 200
+    finally:
+        http_cross_store.close()
 
     # Non-UTF8 body -> 400 and failing store read -> 503 on ops-executor
     class _BrokenReadStore:
@@ -2445,10 +2552,22 @@ def test_round5_iap_es256_lease_retention_live_fail_closed_and_schema_hygiene(
     deploy_sh_txt = Path("phase3_enterprise/deploy_cloud_run.sh").read_text(encoding="utf-8")
     assert 'HITL_APPROVER_REQUIRE_EMAIL}" && ( "${LOB_PROFILE}" == "ops" || "${LOB_PROFILE}" == "ops-executor" )' in deploy_sh_txt
 
-    # Oversized GCS blob rejected cleanly
+    # Oversized GCS blob rejected cleanly on BOTH primary ranged download_as_bytes and fallback download_as_text
+    class _HugeBytesBlob:
+        def download_as_bytes(
+            self,
+            start: int | None = None,
+            end: int | None = None,
+            timeout: float | None = None,
+        ) -> bytes:
+            del start, end, timeout
+            return b"a" * (MAX_GCS_DOC_BYTES + 1)
+
     class _HugeBlob:
         def download_as_text(self, encoding: str = "utf-8", timeout: float | None = None) -> str:
             return "a" * (MAX_GCS_DOC_BYTES + 10)
 
+    with pytest.raises(ValueError, match="maximum allowed size"):
+        _download_blob_text_bounded(_HugeBytesBlob())
     with pytest.raises(ValueError, match="maximum allowed size"):
         _download_blob_text_bounded(_HugeBlob())

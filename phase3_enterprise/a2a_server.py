@@ -298,13 +298,13 @@ def _extract_requester_subject(
                 verified = verifier.verify_token(candidate, require_roles=False)
                 if require_email and not verified.email:
                     continue
-                return verified.email if verified.email else verified.subject
+                return verified.email if require_email else verified.subject
             except TypeError:
                 try:
                     verified = verifier.verify_token(candidate)
                     if require_email and not verified.email:
                         continue
-                    return verified.email if verified.email else verified.subject
+                    return verified.email if require_email else verified.subject
                 except JwtAuthenticationError:
                     continue
             except JwtAuthenticationError:
