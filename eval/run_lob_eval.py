@@ -799,12 +799,16 @@ def run_local_eval() -> dict[str, Any]:
         "agent_cards_loaded": [finance_card["name"], ops_card["name"]],
         "exp3a_router": {
             "model_id": "deterministic-local",
-            "summary": _aggregate_router_metrics(router_records),
+            "summary": _aggregate_router_metrics(
+                router_records, model_id="deterministic-local"
+            ),
             "runs": router_records,
         },
         "exp3b_ops_lob": {
             "model_id": "deterministic-local",
-            "summary": _aggregate_ops_metrics(ops_records),
+            "summary": _aggregate_ops_metrics(
+                ops_records, model_id="deterministic-local"
+            ),
             "rbac_checks": rbac_checks,
             "idempotency_verified": idempotency_verified,
             "runs": ops_records,

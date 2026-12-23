@@ -1603,7 +1603,8 @@ def render_summary_markdown(report: dict[str, Any]) -> str:
                 "## Combined Live LLM Cost & Methodology Note",
                 "",
                 f"- Combined Est. LLM Generation Cost ({arm_label}): `${summary['combined_llm_cost_usd']:.6f}` "
-                "(excludes negligible `gemini-embedding-001` one-time indexing/query embedding fees for 34 chunks + 10 docs + 4 queries).",
+                f"(excludes negligible `gemini-embedding-001` one-time indexing/query embedding fees for "
+                f"{summary['total_naive_chunks']} chunks + {summary['corpus_doc_count']} docs + {summary['query_count']} queries).",
                 "- **Historical-Diff Trade-off (`R_Q1`)**: Governed arms (Arms 2-6) exclude `revenue-recognition-2025.md` "
                 "to prevent deprecated-rule contamination and pass lifecycle-status governance (`deprecated` / `superseded_by`); "
                 "answering complete clause-by-clause historical diff queries (2025 vs 2026) requires an explicit opt-in archive retrieval path.",

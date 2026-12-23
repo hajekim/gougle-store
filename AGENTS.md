@@ -110,7 +110,7 @@ Follow this exact order to avoid IAM/DDL bootstrap failures:
 - **Local CI (`.github/workflows/ci.yml`)**: `dbt build --target duckdb` `86` nodes (`1` mart + `85` tests, `±0 KRW` parity, `159` mart rows), `validate_okf.py` `10` concept docs (3 tiers), `pytest tests/` `62 passed`.
 - **Exp 1 / 2 / 2B (`eval/results/eval_summary.md`)**: `v3` Dev `100% (5/5)` (`1.2` SQL, `-83%` bytes processed), Holdout `pass@1 77.8%` / `pass^3 33.3%` vs `v0 0.0%`, Exp 2 `combined` `100% (8/8)` (`-74%` proc), Exp 2B Natural `100% (5/5)` (`-75%` proc); 72 unique runs / `USD 7.72`.
 - **Exp 3 (`eval/results/lob_eval_summary.md`)**: Exp 3A Router (`gemini-4-hydrogen`) `12/12` incl. `3/3` OOS (`6.38s`, `USD 0.061`); Exp 3B Ops (`gemini-4-neon`) `6/6` (`39.70s`, `USD 0.383`, `0.0%` unauthorized writes); combined 18Q `USD 0.444`.
-- **Exp 4 (`eval/results/rag_vs_okf_summary.md`)**: 6-arm controlled ablation (`n=4, k=1`, `USD 0.175`): Naive RAG `33.3%` contam / `25.0%` pass vs Filtered `0.0%/0.0%` vs +Notices `0.0%/25.0%` vs +DocDedup `0.0%/25.0%` vs Iso-Token Top-10 `0.0%/100.0%` (`10.8k` in) vs OKF v0.3 Whole-Doc `0.0%/100.0%` (`13.7k` in).
+- **Exp 4 (`eval/results/rag_vs_okf_summary.md`)**: 6-arm controlled ablation (`n=4, k=1`, 36 chunks, `USD 0.168`): Naive RAG `25.0%` contam (`3/12`) / `25.0%` pass vs Filtered `0.0%/0.0%` vs +Notices `0.0%/25.0%` vs +DocDedup `0.0%/25.0%` vs Iso-Token Top-10 `0.0%/100.0%` (`11.5k` in, `USD 0.038`) vs OKF v0.3 Whole-Doc `0.0%/100.0%` (`14.6k` in, `USD 0.035`).
 
 ---
 

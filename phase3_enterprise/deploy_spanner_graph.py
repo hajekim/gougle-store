@@ -344,12 +344,12 @@ def main() -> None:
     )
     parser.add_argument(
         "--instance",
-        default=os.environ.get("SPANNER_INSTANCE_ID", DEFAULT_SPANNER_INSTANCE_ID),
+        default=os.environ.get("SPANNER_INSTANCE_ID", "").strip() or DEFAULT_SPANNER_INSTANCE_ID,
         help="Cloud Spanner instance ID.",
     )
     parser.add_argument(
         "--database",
-        default=os.environ.get("SPANNER_DATABASE_ID", DEFAULT_SPANNER_DATABASE_ID),
+        default=os.environ.get("SPANNER_DATABASE_ID", "").strip() or DEFAULT_SPANNER_DATABASE_ID,
         help="Cloud Spanner database ID.",
     )
     parser.add_argument(

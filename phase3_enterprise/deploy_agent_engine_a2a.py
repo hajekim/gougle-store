@@ -405,9 +405,10 @@ def deploy_agent_engine(
     if profile == "ops" and spanner_instance_id.strip():
         env_vars["SPANNER_INSTANCE_ID"] = spanner_instance_id.strip()
         env_vars["SPANNER_DATABASE_ID"] = spanner_database_id.strip() or DEFAULT_SPANNER_DATABASE_ID
-        env_vars["SPANNER_DATABASE_ROLE"] = os.environ.get(
-            "SPANNER_DATABASE_ROLE", "guoglestore_ops_proposer"
-        ).strip()
+        env_vars["SPANNER_DATABASE_ROLE"] = (
+            os.environ.get("SPANNER_DATABASE_ROLE", "").strip()
+            or "guoglestore_ops_proposer"
+        )
     elif profile == "ops" and allow_local_spanner_fallback:
         env_vars["ALLOW_LOCAL_SPANNER_FALLBACK"] = "1"
 
@@ -477,13 +478,15 @@ def verify_remote_a2a_agent(
 
 
 def main() -> None:
+    env_lob = os.environ.get("LOB_PROFILE", "").strip().lower()
+    default_lob = env_lob if env_lob in VALID_LOB_PROFILES else DEFAULT_LOB_PROFILE
     parser = argparse.ArgumentParser(
         description="Deploy and verify GuogleStore Finance or Ops A2aAgent on Vertex AI Agent Engine."
     )
     parser.add_argument(
         "--lob-profile",
         choices=VALID_LOB_PROFILES,
-        default=os.environ.get("LOB_PROFILE", DEFAULT_LOB_PROFILE),
+        default=default_lob,
         help="LoB profile to deploy ('finance' or 'ops').",
     )
     parser.add_argument(
@@ -504,15 +507,15 @@ def main() -> None:
     )
     parser.add_argument(
         "--model-id",
-        default=os.environ.get("GEMINI_MODEL_ID", ""),
+        default="",
     )
     parser.add_argument(
         "--spanner-instance-id",
-        default=os.environ.get("SPANNER_INSTANCE_ID", ""),
+        default=os.environ.get("SPANNER_INSTANCE_ID", "").strip(),
     )
     parser.add_argument(
         "--spanner-database-id",
-        default=os.environ.get("SPANNER_DATABASE_ID", DEFAULT_SPANNER_DATABASE_ID),
+        default=os.environ.get("SPANNER_DATABASE_ID", "").strip() or DEFAULT_SPANNER_DATABASE_ID,
     )
     parser.add_argument(
         "--service-account",
@@ -533,8 +536,13 @@ def main() -> None:
 
     profile = _resolve_lob_profile(args.lob_profile)
     default_name, default_model, _, default_verify_query = _profile_defaults(profile)
-    display_name = args.display_name or default_name
-    model_id = args.model_id or default_model
+    display_name = args.display_name.strip() or default_name
+    env_model = (
+        os.environ.get("OPS_GEMINI_MODEL_ID", "").strip()
+        if profile == "ops"
+        else os.environ.get("GEMINI_MODEL_ID", "").strip()
+    )
+    model_id = args.model_id.strip() or env_model or default_model
 
     if args.verify_only:
         verification = verify_remote_a2a_agent(
