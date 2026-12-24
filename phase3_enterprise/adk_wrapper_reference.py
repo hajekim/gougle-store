@@ -41,8 +41,8 @@ def build_adk_wrapped_langgraph_agent(
             "Install with: pip install google-adk"
         ) from exc
 
-    resolved_model = model_id or os.environ.get("GEMINI_MODEL_ID", DEFAULT_MODEL_ID)
-    resolved_location = location or os.environ.get("VERTEX_LOCATION", DEFAULT_LOCATION)
+    resolved_model = model_id or os.environ.get("GEMINI_MODEL_ID", "").strip() or DEFAULT_MODEL_ID
+    resolved_location = location or os.environ.get("VERTEX_LOCATION", "").strip() or DEFAULT_LOCATION
 
     class GuogleStoreLangGraphAdkAgent(BaseAgent):
         """Thin ADK BaseAgent delegating turn execution to LangGraph v3."""

@@ -851,13 +851,14 @@ def _build_ops_system_prompt(ops_card: dict[str, Any]) -> str:
 
 def resolve_ops_model_id(model_id: str | None = None) -> str:
     """Resolve Ops agent model ID: explicit arg > OPS_GEMINI_MODEL_ID > GEMINI_MODEL_ID > default."""
-    candidate = (
-        model_id
-        or os.environ.get("OPS_GEMINI_MODEL_ID")
-        or os.environ.get("GEMINI_MODEL_ID")
-        or DEFAULT_OPS_MODEL_ID
-    )
-    return candidate.strip() or DEFAULT_OPS_MODEL_ID
+    for candidate in (
+        model_id,
+        os.environ.get("OPS_GEMINI_MODEL_ID"),
+        os.environ.get("GEMINI_MODEL_ID"),
+    ):
+        if candidate and candidate.strip():
+            return candidate.strip()
+    return DEFAULT_OPS_MODEL_ID
 
 
 def run_ops_agent(
@@ -899,7 +900,6 @@ def run_ops_agent(
             vertexai=True,
             project=resolved_project,
             location=location,
-            temperature=0,
             timeout=DEFAULT_TIMEOUT_SECONDS,
         )
         agent = create_agent(

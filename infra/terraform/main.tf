@@ -328,7 +328,7 @@ resource "google_cloud_run_v2_service" "finance_a2a" {
       }
       env {
         name  = "GEMINI_MODEL_ID"
-        value = "gemini-3.8-flash"
+        value = "gemini-4-hydrogen"
       }
       dynamic "env" {
         for_each = var.finance_a2a_public_url != "" ? [1] : []

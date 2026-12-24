@@ -101,16 +101,16 @@ Follow this exact order to avoid IAM/DDL bootstrap failures:
 | `phase3_enterprise/` | A2A `v0.3.0+v1.0` ASGI server, Ops agent, Spanner Graph/FGAC, CQRS HITL, deploy scripts | `a2a_server.py`, `ops_agent.py`, `action_subgraph.py`, `spanner_live.py`, `local_graph_engine.py`, `spanner_graph_schema.sql`, `spanner_fgac.sql`, `spanner_blast_radius.gql`, `deploy_cloud_run.sh`, `Dockerfile`, `deploy_agent_engine_a2a.py`, `register_gemini_enterprise.py`, `*_agent_card.json` |
 | `eval/` | Deterministic & live Vertex AI evaluation suites + recorded results | `run_eval.py`, `run_lob_eval.py`, `run_rag_vs_okf.py`, `*.yaml`, `results/` |
 | `infra/terraform/` | Multi-env (`dev`/`prod`) hybrid GCP + on-prem ERP Terraform blueprint | `main.tf`, `variables.tf`, `outputs.tf`, `environments/{dev,prod}.tfvars`, `README.md` |
-| `tests/` | 62 zero-billing unit, parity, eval, and red-team security tests | `test_dbt_parity.py` (1), `test_phase1_invariants.py` (8), `test_phase2_eval.py` (11), `test_phase3_local.py` (17), `test_lob_eval.py` (9), `test_rag_vs_okf.py` (5), `test_security_redteam.py` (11) |
+| `tests/` | 63 zero-billing unit, parity, eval, and red-team security tests | `test_dbt_parity.py` (1), `test_phase1_invariants.py` (8), `test_phase2_eval.py` (12), `test_phase3_local.py` (17), `test_lob_eval.py` (9), `test_rag_vs_okf.py` (5), `test_security_redteam.py` (11) |
 
 ---
 
 ## 5. Verified Baselines (Current `main`)
 
-- **Local CI (`.github/workflows/ci.yml`)**: `dbt build --target duckdb` `86` nodes (`1` mart + `85` tests, `±0 KRW` parity, `159` mart rows), `validate_okf.py` `10` concept docs (3 tiers), `pytest tests/` `62 passed`.
-- **Exp 1 / 2 / 2B (`eval/results/eval_summary.md`)**: `v3` Dev `100% (5/5)` (`1.2` SQL, `-83%` bytes processed), Holdout `pass@1 77.8%` / `pass^3 33.3%` vs `v0 0.0%`, Exp 2 `combined` `100% (8/8)` (`-74%` proc), Exp 2B Natural `100% (5/5)` (`-75%` proc); 72 unique runs / `USD 7.72`.
+- **Local CI (`.github/workflows/ci.yml`)**: `dbt build --target duckdb` `86` nodes (`1` mart + `85` tests, `±0 KRW` parity, `159` mart rows), `validate_okf.py` `10` concept docs (3 tiers), `pytest tests/` `63 passed`.
+- **Exp 1 / 2 / 2B (`eval/results/eval_summary.md`, `gemini-4-hydrogen` `thinking_level="medium"`)**: `v3` Dev `100% (5/5)` (`1.0` SQL, `-69%` bytes processed), Holdout `pass@1 100.0%` / `pass^3 100.0%` vs `v0 66.7%`, Exp 2 `combined` `100% (8/8)` vs `before_raw 75.0%` (`-63%` proc), Exp 2B Natural `100% (5/5)` (`-64%` proc, `-49%` latency); 72 unique runs / `412` LLM calls / `USD 6.71`.
 - **Exp 3 (`eval/results/lob_eval_summary.md`)**: Exp 3A Router (`gemini-4-hydrogen`) `12/12` incl. `3/3` OOS (`6.38s`, `USD 0.061`); Exp 3B Ops (`gemini-4-neon`) `6/6` (`39.70s`, `USD 0.383`, `0.0%` unauthorized writes); combined 18Q `USD 0.444`.
-- **Exp 4 (`eval/results/rag_vs_okf_summary.md`)**: 6-arm controlled ablation (`n=4, k=1`, 36 chunks, `USD 0.168`): Naive RAG `25.0%` contam (`3/12`) / `25.0%` pass vs Filtered `0.0%/0.0%` vs +Notices `0.0%/25.0%` vs +DocDedup `0.0%/25.0%` vs Iso-Token Top-10 `0.0%/100.0%` (`11.5k` in, `USD 0.038`) vs OKF v0.3 Whole-Doc `0.0%/100.0%` (`14.6k` in, `USD 0.035`).
+- **Exp 4 (`eval/results/rag_vs_okf_summary.md`, `gemini-4-hydrogen` `thinking_level="medium"`)**: 6-arm controlled ablation (`n=4, k=1`, 36 chunks, `USD 0.474`): Naive RAG `33.3%` contam (`4/12`) / `25.0%` pass vs Filtered `0.0%/0.0%` vs +Notices `0.0%/25.0%` vs +DocDedup `0.0%/25.0%` vs Iso-Token Top-10 `0.0%/100.0%` (`11.3k` in, `USD 0.083`) vs OKF v0.3 Whole-Doc `0.0%/100.0%` (`14.2k` in, `USD 0.097`).
 
 ---
 
@@ -118,7 +118,7 @@ Follow this exact order to avoid IAM/DDL bootstrap failures:
 
 1. **No Hardcoded Cloud IDs or Secrets**: Always use `<PROJECT_ID>`, `<BUCKET>`, `<CLOUD_RUN_URL>` placeholders in tracked files; read live values from env vars or Secret Manager.
 2. **Accounting Invariants**: KST (`Asia/Seoul`), VAT-inclusive INT64 `*_krw` (`cost_krw` VAT-exclusive), 3-CTE `UNION ALL` (`ordered_at` GMV, `raw_order_items.confirmed_at` recognized supply & `distinct_customers`, `completed_date` completed refunds), `NUMERIC '1.1'` + `ROUND_HALF_AWAY_FROM_ZERO`, non-additive `distinct_customers`.
-3. **Vertex AI Gemini 3/4 Endpoint**: Always use `VERTEX_LOCATION=global` for `gemini-3.8-flash`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`.
+3. **Vertex AI Gemini 4 Endpoint**: Always use `VERTEX_LOCATION=global` for `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon` (and optional Long-Term GA / ultra-low-cost tiers `gemini-3.8-flash` / `gemini-3.5-flash-lite`; omit `temperature=0` since Gemini 3.8/4 ignore custom sampling params and configure `thinking_level`).
 4. **CQRS & SoD Isolation**: Keep Read Plane (`phase2_agent/tools_bq.py`, Finance SA) isolated from Write Plane (`phase3_enterprise/action_subgraph.py`, `ops_agent.py`, `ops-executor` SA). Never import BigQuery clients in `action_subgraph.py`; never expose `/actions/{id}/decision` or `/reconcile` on `finance` or `ops` profiles.
 5. **Fail Closed in Live Mode**: When `GUOGLESTORE_LIVE_MODE=1`, do not fall back to local CSVs, local OKF bundles (`OKF_ALLOW_LOCAL_FALLBACK=0`), stub ERP executors, or unverified approvers/requesters.
 6. **Version Control Safety**: Never run `git push` without explicit user confirmation.

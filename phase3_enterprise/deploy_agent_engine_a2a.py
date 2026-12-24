@@ -39,7 +39,7 @@ VALID_LOB_PROFILES = ("finance", "ops")
 DEFAULT_DISPLAY_NAME = "guoglestore-a2a-agent-engine"
 DEFAULT_OPS_DISPLAY_NAME = "guoglestore-ops-a2a-engine"
 DEFAULT_VERTEX_LOCATION = "global"
-DEFAULT_MODEL_ID = "gemini-3.8-flash"
+DEFAULT_MODEL_ID = "gemini-4-hydrogen"
 DEFAULT_OPS_MODEL_ID = "gemini-4-neon"
 DEFAULT_SPANNER_DATABASE_ID = "guoglestore"
 
@@ -188,7 +188,7 @@ def build_a2a_agent_executor_factory(lob_profile: str = DEFAULT_LOB_PROFILE) -> 
 
             async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
                 user_text = context.get_user_input()
-                vertex_location = os.environ.get("VERTEX_LOCATION", DEFAULT_VERTEX_LOCATION)
+                vertex_location = os.environ.get("VERTEX_LOCATION", "").strip() or DEFAULT_VERTEX_LOCATION
 
                 req_trace_id = str(getattr(context, "task_id", "") or "").strip() or uuid.uuid4().hex
                 if profile == "ops":
@@ -227,7 +227,7 @@ def build_a2a_agent_executor_factory(lob_profile: str = DEFAULT_LOB_PROFILE) -> 
                 else:
                     from phase2_agent.agent import run_agent
 
-                    model_id = os.environ.get("GEMINI_MODEL_ID", DEFAULT_MODEL_ID)
+                    model_id = os.environ.get("GEMINI_MODEL_ID", "").strip() or DEFAULT_MODEL_ID
                     result = await asyncio.to_thread(
                         run_agent,
                         user_text,

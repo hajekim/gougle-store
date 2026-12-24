@@ -53,7 +53,7 @@ trap cleanup_tmp EXIT
 case "${LOB_PROFILE}" in
   finance)
     : "${GUOGLESTORE_BUCKET:?GUOGLESTORE_BUCKET (or GCS_BUCKET) must be set for LOB_PROFILE=finance}"
-    DEFAULT_MODEL_ID="gemini-3.8-flash"
+    DEFAULT_MODEL_ID="gemini-4-hydrogen"
     RUNTIME_SA_ID="guoglestore-finance-sa"
     SA_DISPLAY_NAME="GuogleStore Finance LoB Agent SA"
     SA_DESCRIPTION="Least-privilege runtime SA for GuogleStore Finance LoB (dataset-scoped BQ, bucket-scoped GCS, Vertex AI)"
@@ -107,7 +107,7 @@ case "${LOB_PROFILE}" in
       echo "SPANNER_INSTANCE_ID must be set for LOB_PROFILE=all (or set INCLUDE_LOCAL_FIXTURES=1 for a local-fixture demo image)." >&2
       exit 1
     fi
-    DEFAULT_MODEL_ID="gemini-3.8-flash"
+    DEFAULT_MODEL_ID="gemini-4-hydrogen"
     RUNTIME_SA_ID="guoglestore-a2a-sa"
     SA_DISPLAY_NAME="GuogleStore Enterprise A2A Agent SA"
     SA_DESCRIPTION="Custom runtime SA for combined GuogleStore A2A demo profile (dataset-scoped BQ, Spanner FGAC proposer)"

@@ -322,16 +322,21 @@ def test_sanitize_payload_and_markdown_rendering(tmp_path: Path) -> None:
 
 
 def test_estimate_cost_usd_applies_per_model_vertex_global_pricing() -> None:
+    assert MODEL_PRICING_USD_PER_1M["gemini-3.5-flash-lite"] == (0.30, 2.50)
     assert MODEL_PRICING_USD_PER_1M["gemini-3.8-flash"] == (0.75, 3.75)
     assert MODEL_PRICING_USD_PER_1M["gemini-4-hydrogen"] == (1.50, 7.50)
+    assert MODEL_PRICING_USD_PER_1M["gemini-helium"] == (1.50, 7.50)
     assert MODEL_PRICING_USD_PER_1M["gemini-4-neon"] == (3.00, 15.00)
+    assert MODEL_PRICING_USD_PER_1M["gemini-4-carbon"] == (4.00, 20.00)
 
     flash_cost = estimate_cost_usd(1_000_000, 1_000_000, model_id="gemini-3.8-flash")
     hydro_cost = estimate_cost_usd(1_000_000, 1_000_000, model_id="gemini-4-hydrogen")
     neon_cost = estimate_cost_usd(1_000_000, 1_000_000, model_id="gemini-4-neon")
+    carbon_cost = estimate_cost_usd(1_000_000, 1_000_000, model_id="gemini-4-carbon")
     assert flash_cost == 4.5
     assert hydro_cost == 9.0
     assert neon_cost == 18.0
+    assert carbon_cost == 24.0
     assert estimate_cost_usd(1000, 500, model_id="deterministic-local") == 0.0
 
 

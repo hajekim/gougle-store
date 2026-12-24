@@ -24,6 +24,7 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from phase2_agent.agent import (
     DEFAULT_LOCATION,
     DEFAULT_MODEL_ID,
+    DEFAULT_THINKING_LEVEL,
     DEFAULT_TIMEOUT_SECONDS,
     AuditCallbackHandler,
 )
@@ -41,13 +42,15 @@ DEFAULT_ISO_TOKEN_TOP_K = 10
 
 # Public Vertex AI Global pricing (USD per 1M tokens, Dec 2026) keyed by model ID.
 MODEL_PRICING_USD_PER_1M: dict[str, tuple[float, float]] = {
+    "gemini-3.5-flash-lite": (0.30, 2.50),
     "gemini-3.8-flash": (0.75, 3.75),
     "gemini-4-hydrogen": (1.50, 7.50),
+    "gemini-helium": (1.50, 7.50),
     "gemini-4-neon": (3.00, 15.00),
-    "gemini-4-carbon": (6.00, 30.00),
+    "gemini-4-carbon": (4.00, 20.00),
 }
-EST_INPUT_USD_PER_1M = 0.75
-EST_OUTPUT_USD_PER_1M = 3.75
+EST_INPUT_USD_PER_1M = 1.50
+EST_OUTPUT_USD_PER_1M = 7.50
 
 _TOKEN_RE = re.compile(r"[0-9a-zA-Z가-힣_]+")
 
@@ -102,6 +105,18 @@ EVAL_QUERIES: tuple[QuerySpec, ...] = (
 )
 
 
+def get_model_pricing_usd_per_1m(model_id: str | None) -> tuple[float, float]:
+    """Return (input_usd_per_1m, output_usd_per_1m) for a Vertex AI Global model ID."""
+    if model_id:
+        key = model_id.strip().lower()
+        if key in MODEL_PRICING_USD_PER_1M:
+            return MODEL_PRICING_USD_PER_1M[key]
+        for prefix, rates in MODEL_PRICING_USD_PER_1M.items():
+            if key.startswith(prefix):
+                return rates
+    return (EST_INPUT_USD_PER_1M, EST_OUTPUT_USD_PER_1M)
+
+
 def estimate_cost_usd(
     input_tokens: int,
     output_tokens: int,
@@ -109,16 +124,7 @@ def estimate_cost_usd(
     model_id: str | None = None,
 ) -> float:
     """Estimate Vertex AI USD cost from token counts using model-specific Global pricing."""
-    in_rate, out_rate = EST_INPUT_USD_PER_1M, EST_OUTPUT_USD_PER_1M
-    if model_id:
-        key = model_id.strip().lower()
-        if key in MODEL_PRICING_USD_PER_1M:
-            in_rate, out_rate = MODEL_PRICING_USD_PER_1M[key]
-        else:
-            for prefix, rates in MODEL_PRICING_USD_PER_1M.items():
-                if key.startswith(prefix):
-                    in_rate, out_rate = rates
-                    break
+    in_rate, out_rate = get_model_pricing_usd_per_1m(model_id)
     cost = (
         (input_tokens / 1_000_000.0) * in_rate
         + (output_tokens / 1_000_000.0) * out_rate
@@ -811,6 +817,7 @@ def run_comparison(
     embedding_location: str = DEFAULT_EMBEDDING_LOCATION,
     llm_model: str = DEFAULT_MODEL_ID,
     llm_location: str = DEFAULT_LOCATION,
+    thinking_level: str | None = DEFAULT_THINKING_LEVEL,
 ) -> dict[str, Any]:
     """Run Naive Vector RAG vs OKF v0.3 Governed Context A/B comparison."""
     corpus = load_okf_corpus()
@@ -824,14 +831,16 @@ def run_comparison(
             model_id=embedding_model,
             location=embedding_location,
         )
-        llm: ChatGoogleGenerativeAI | None = ChatGoogleGenerativeAI(
-            model=llm_model,
-            vertexai=True,
-            project=project_id,
-            location=llm_location,
-            temperature=0,
-            timeout=DEFAULT_TIMEOUT_SECONDS,
-        )
+        llm_kwargs: dict[str, Any] = {
+            "model": llm_model,
+            "vertexai": True,
+            "project": project_id,
+            "location": llm_location,
+            "timeout": DEFAULT_TIMEOUT_SECONDS,
+        }
+        if thinking_level:
+            llm_kwargs["thinking_level"] = thinking_level
+        llm: ChatGoogleGenerativeAI | None = ChatGoogleGenerativeAI(**llm_kwargs)
         embed_label = f"{embedding_model} ({embedding_location})"
     else:
         # Fit IDF strictly on corpus chunks (never transductively on evaluation queries).
@@ -1171,6 +1180,7 @@ def run_comparison(
         "mode": mode,
         "embedding_backend": embed_label,
         "llm_model": f"{llm_model} ({llm_location})" if mode == "live" else None,
+        "thinking_level": thinking_level if mode == "live" else None,
         "summary": summary,
         "queries": per_query_results,
     }
@@ -1215,11 +1225,14 @@ def render_summary_markdown(report: dict[str, Any]) -> str:
             "# GuogleStore Exp 4: 4-Arm Controlled Ablation "
             "(Naive RAG vs Filtered Chunk RAG vs Filtered+Notices vs OKF v0.3)"
         )
+    llm_label = report["llm_model"] or "N/A (local retrieval-only)"
+    if report.get("thinking_level"):
+        llm_label = f"{llm_label}, thinking_level={report['thinking_level']}"
     lines = [
         title,
         "",
         f"- Mode: `{report['mode']}` | Embedding: `{report['embedding_backend']}` | "
-        f"LLM: `{report['llm_model'] or 'N/A (local retrieval-only)'}`",
+        f"LLM: `{llm_label}`",
         f"- Corpus: {summary['corpus_doc_count']} OKF concept docs "
         f"(Chunk arms 1-4: {summary['total_naive_chunks']} paragraph chunks, Top-{summary['top_k']}; "
         f"Arm 5 Iso-Token Filtered Chunk + Notices: Top-{iso_k}; "
@@ -1282,7 +1295,7 @@ def render_summary_markdown(report: dict[str, Any]) -> str:
                     f"{fd_llm['input_tokens']:,} / {fd_llm['output_tokens']:,} / {fd_llm['reasoning_tokens']:,} | "
                     f"{it_llm['input_tokens']:,} / {it_llm['output_tokens']:,} / {it_llm['reasoning_tokens']:,} | "
                     f"{o_llm['input_tokens']:,} / {o_llm['output_tokens']:,} / {o_llm['reasoning_tokens']:,} |",
-                    f"| Est. LLM Cost (USD @ $0.75/$3.75 per 1M) | "
+                    f"| Est. LLM Cost (USD @ ${get_model_pricing_usd_per_1m(report.get('llm_model'))[0]:.2f}/${get_model_pricing_usd_per_1m(report.get('llm_model'))[1]:.2f} per 1M) | "
                     f"${n_llm['estimated_cost_usd']:.6f} | ${f_llm['estimated_cost_usd']:.6f} | "
                     f"${fn_llm['estimated_cost_usd']:.6f} | ${fd_llm['estimated_cost_usd']:.6f} | "
                     f"${it_llm['estimated_cost_usd']:.6f} | ${o_llm['estimated_cost_usd']:.6f} |",
@@ -1334,7 +1347,7 @@ def render_summary_markdown(report: dict[str, Any]) -> str:
                     f"{fn_llm['input_tokens']:,} / {fn_llm['output_tokens']:,} / {fn_llm['reasoning_tokens']:,} | "
                     f"{fd_llm['input_tokens']:,} / {fd_llm['output_tokens']:,} / {fd_llm['reasoning_tokens']:,} | "
                     f"{o_llm['input_tokens']:,} / {o_llm['output_tokens']:,} / {o_llm['reasoning_tokens']:,} |",
-                    f"| Est. LLM Cost (USD @ $0.75/$3.75 per 1M) | "
+                    f"| Est. LLM Cost (USD @ ${get_model_pricing_usd_per_1m(report.get('llm_model'))[0]:.2f}/${get_model_pricing_usd_per_1m(report.get('llm_model'))[1]:.2f} per 1M) | "
                     f"${n_llm['estimated_cost_usd']:.6f} | ${f_llm['estimated_cost_usd']:.6f} | "
                     f"${fn_llm['estimated_cost_usd']:.6f} | ${fd_llm['estimated_cost_usd']:.6f} | ${o_llm['estimated_cost_usd']:.6f} |",
                 ]
@@ -1379,7 +1392,7 @@ def render_summary_markdown(report: dict[str, Any]) -> str:
                     f"{f_llm['input_tokens']:,} / {f_llm['output_tokens']:,} / {f_llm['reasoning_tokens']:,} | "
                     f"{fn_llm['input_tokens']:,} / {fn_llm['output_tokens']:,} / {fn_llm['reasoning_tokens']:,} | "
                     f"{o_llm['input_tokens']:,} / {o_llm['output_tokens']:,} / {o_llm['reasoning_tokens']:,} |",
-                    f"| Est. LLM Cost (USD @ $0.75/$3.75 per 1M) | "
+                    f"| Est. LLM Cost (USD @ ${get_model_pricing_usd_per_1m(report.get('llm_model'))[0]:.2f}/${get_model_pricing_usd_per_1m(report.get('llm_model'))[1]:.2f} per 1M) | "
                     f"${n_llm['estimated_cost_usd']:.6f} | ${f_llm['estimated_cost_usd']:.6f} | "
                     f"${fn_llm['estimated_cost_usd']:.6f} | ${o_llm['estimated_cost_usd']:.6f} |",
                 ]
@@ -1418,7 +1431,7 @@ def render_summary_markdown(report: dict[str, Any]) -> str:
                     f"{n_llm['input_tokens']:,} / {n_llm['output_tokens']:,} / {n_llm['reasoning_tokens']:,} | "
                     f"{f_llm['input_tokens']:,} / {f_llm['output_tokens']:,} / {f_llm['reasoning_tokens']:,} | "
                     f"{o_llm['input_tokens']:,} / {o_llm['output_tokens']:,} / {o_llm['reasoning_tokens']:,} |",
-                    f"| Est. LLM Cost (USD @ $0.75/$3.75 per 1M) | "
+                    f"| Est. LLM Cost (USD @ ${get_model_pricing_usd_per_1m(report.get('llm_model'))[0]:.2f}/${get_model_pricing_usd_per_1m(report.get('llm_model'))[1]:.2f} per 1M) | "
                     f"${n_llm['estimated_cost_usd']:.6f} | ${f_llm['estimated_cost_usd']:.6f} | ${o_llm['estimated_cost_usd']:.6f} |",
                 ]
             )
@@ -1450,7 +1463,7 @@ def render_summary_markdown(report: dict[str, Any]) -> str:
                     f"| LLM Tokens (In / Out / Reasoning) | "
                     f"{n_llm['input_tokens']:,} / {n_llm['output_tokens']:,} / {n_llm['reasoning_tokens']:,} | "
                     f"{o_llm['input_tokens']:,} / {o_llm['output_tokens']:,} / {o_llm['reasoning_tokens']:,} |",
-                    f"| Est. LLM Cost (USD @ $0.75/$3.75 per 1M) | "
+                    f"| Est. LLM Cost (USD @ ${get_model_pricing_usd_per_1m(report.get('llm_model'))[0]:.2f}/${get_model_pricing_usd_per_1m(report.get('llm_model'))[1]:.2f} per 1M) | "
                     f"${n_llm['estimated_cost_usd']:.6f} | ${o_llm['estimated_cost_usd']:.6f} |",
                 ]
             )
@@ -1623,10 +1636,20 @@ def main(argv: list[str] | None = None) -> int:
         "--mode",
         choices=("local", "live"),
         default="local",
-        help="local (TF-IDF cosine, zero billing) or live (Vertex AI embeddings + Gemini 3.8 Flash).",
+        help=f"local (TF-IDF cosine, zero billing) or live (Vertex AI embeddings + {DEFAULT_MODEL_ID}).",
     )
     parser.add_argument("--top-k", type=int, default=DEFAULT_TOP_K)
     parser.add_argument("--iso-token-top-k", type=int, default=DEFAULT_ISO_TOKEN_TOP_K)
+    parser.add_argument(
+        "--model",
+        default="",
+        help=f"Vertex AI Gemini model ID (default: GEMINI_MODEL_ID env or {DEFAULT_MODEL_ID}).",
+    )
+    parser.add_argument(
+        "--thinking-level",
+        default=DEFAULT_THINKING_LEVEL,
+        help=f"Gemini thinking_level for live runs (default: {DEFAULT_THINKING_LEVEL}).",
+    )
     parser.add_argument(
         "--output-json",
         type=Path,
@@ -1640,11 +1663,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     project_id = os.environ.get("GOOGLE_CLOUD_PROJECT", "").strip()
+    llm_model = args.model.strip() or os.environ.get("GEMINI_MODEL_ID", "").strip() or DEFAULT_MODEL_ID
+    thinking_level = args.thinking_level.strip() or DEFAULT_THINKING_LEVEL
     report = run_comparison(
         mode=args.mode,
         top_k=args.top_k,
         iso_token_top_k=args.iso_token_top_k,
         project_id=project_id,
+        llm_model=llm_model,
+        thinking_level=thinking_level,
     )
 
     args.output_json.parent.mkdir(parents=True, exist_ok=True)

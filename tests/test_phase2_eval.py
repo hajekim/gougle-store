@@ -717,3 +717,35 @@ def test_compare_row_sets_accepts_confirmed_distinct_customers_alias() -> None:
         tolerance_krw=1.0,
     )
     assert ok is True, reason
+
+
+def test_default_finance_model_is_gemini_4_hydrogen_without_sampling_warnings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import warnings
+
+    from phase2_agent.agent import (
+        DEFAULT_MODEL_ID,
+        DEFAULT_THINKING_LEVEL,
+        _create_default_llm,
+    )
+    from phase3_enterprise.deploy_agent_engine_a2a import (
+        DEFAULT_MODEL_ID as AE_DEFAULT_MODEL_ID,
+    )
+    from phase3_enterprise.ops_agent import resolve_ops_model_id
+
+    assert DEFAULT_MODEL_ID == "gemini-4-hydrogen"
+    assert DEFAULT_THINKING_LEVEL == "medium"
+    assert AE_DEFAULT_MODEL_ID == "gemini-4-hydrogen"
+
+    monkeypatch.setenv("OPS_GEMINI_MODEL_ID", "   ")
+    monkeypatch.setenv("GEMINI_MODEL_ID", "gemini-4-hydrogen")
+    assert resolve_ops_model_id() == "gemini-4-hydrogen"
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        llm = _create_default_llm(project_id="demo-proj")
+    assert llm.model == "gemini-4-hydrogen"
+    assert llm.temperature is None
+    assert llm.thinking_level == "medium"
+    assert caught == []

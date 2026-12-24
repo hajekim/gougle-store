@@ -13,7 +13,13 @@ from typing import Any
 import yaml
 from google.cloud import bigquery
 
-from phase2_agent.agent import AgentRunResult, AgentVersion, run_agent
+from phase2_agent.agent import (
+    DEFAULT_MODEL_ID,
+    DEFAULT_THINKING_LEVEL,
+    AgentRunResult,
+    AgentVersion,
+    run_agent,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EVAL_DIR = REPO_ROOT / "eval"
@@ -378,6 +384,8 @@ def score_run(
         "query_id": query_spec["id"],
         "category": query_spec["category"],
         "version": run_result.version,
+        "model_id": run_result.model_id,
+        "thinking_level": run_result.thinking_level,
         "enable_agents": run_result.enable_agents,
         "enable_okf": run_result.enable_okf,
         "overall_pass": overall_pass,
@@ -490,6 +498,8 @@ def _run_batch(
     project_id: str,
     bucket_name: str,
     gt_cache: dict[str, list[dict[str, Any]]],
+    model_id: str = DEFAULT_MODEL_ID,
+    thinking_level: str | None = DEFAULT_THINKING_LEVEL,
     max_workers: int = 4,
 ) -> list[dict[str, Any]]:
     def _worker(task: dict[str, Any]) -> dict[str, Any]:
@@ -501,6 +511,8 @@ def _run_batch(
             enable_okf=task["enable_okf"],
             project_id=project_id,
             bucket_name=bucket_name,
+            model_id=model_id,
+            thinking_level=thinking_level,
             use_query_cache=False,
         )
         scored = score_run(q, gt_cache[q["id"]], res)
@@ -542,7 +554,20 @@ def _write_summary_markdown(
     out_path: Path,
     exp2b_data: dict[str, Any] | None = None,
 ) -> None:
-    lines: list[str] = ["# GuogleStore Phase 2 Live Evaluation Summary", ""]
+    model_meta = next(
+        (
+            (d.get("model_id"), d.get("thinking_level"))
+            for d in (exp1_data, exp2_data, exp2b_data)
+            if isinstance(d, dict) and d.get("model_id")
+        ),
+        (DEFAULT_MODEL_ID, DEFAULT_THINKING_LEVEL),
+    )
+    lines: list[str] = [
+        "# GuogleStore Phase 2 Live Evaluation Summary",
+        "",
+        f"- Model: `{model_meta[0]}` (`location=\"global\"`, `thinking_level={model_meta[1] or 'default'}`)",
+        "",
+    ]
     if exp1_data:
         lines.append("## Experiment 1: Staged Hill-Climbing (`combined` mode)")
         lines.append("")
@@ -657,7 +682,19 @@ def main() -> None:
     )
     parser.add_argument("--k", type=int, default=3, help="Repeats for Holdout pass@1/pass^k.")
     parser.add_argument("--workers", type=int, default=4, help="Parallel worker threads.")
+    parser.add_argument(
+        "--model",
+        default=os.environ.get("GEMINI_MODEL_ID", "").strip() or DEFAULT_MODEL_ID,
+        help=f"Vertex AI Gemini model ID (default: {DEFAULT_MODEL_ID}).",
+    )
+    parser.add_argument(
+        "--thinking-level",
+        default=DEFAULT_THINKING_LEVEL,
+        help=f"Gemini thinking_level (default: {DEFAULT_THINKING_LEVEL}).",
+    )
     args = parser.parse_args()
+    model_id = args.model.strip() or DEFAULT_MODEL_ID
+    thinking_level = args.thinking_level.strip() or None
 
     project_id = os.environ.get("GOOGLE_CLOUD_PROJECT", "").strip()
     bucket_name = os.environ.get("GUOGLESTORE_BUCKET", "").strip()
@@ -695,10 +732,16 @@ def main() -> None:
             project_id=project_id,
             bucket_name=bucket_name,
             gt_cache=gt_dev,
+            model_id=model_id,
+            thinking_level=thinking_level,
             max_workers=args.workers,
         )
         existing_dev = [
-            r for r in exp1_data.get("dev_runs", []) if r["version"] not in set(args.versions)
+            r
+            for r in exp1_data.get("dev_runs", [])
+            if r["version"] not in set(args.versions)
+            and r.get("model_id") == model_id
+            and r.get("thinking_level") == thinking_level
         ]
         all_dev = existing_dev + new_runs
         all_dev.sort(key=lambda r: (r["version"], r["query_id"]))
@@ -706,6 +749,8 @@ def main() -> None:
             v: aggregate_metrics([r for r in all_dev if r["version"] == v])
             for v in sorted({r["version"] for r in all_dev})
         }
+        exp1_data["model_id"] = model_id
+        exp1_data["thinking_level"] = thinking_level
         exp1_data["dev_runs"] = all_dev
         exp1_data["dev_summary"] = dev_summary
         exp1_path.write_text(
@@ -734,6 +779,8 @@ def main() -> None:
             project_id=project_id,
             bucket_name=bucket_name,
             gt_cache=gt_hold,
+            model_id=model_id,
+            thinking_level=thinking_level,
             max_workers=args.workers,
         )
         hold_summary = {
@@ -742,6 +789,8 @@ def main() -> None:
             )
             for v in hold_versions
         }
+        exp1_data["model_id"] = model_id
+        exp1_data["thinking_level"] = thinking_level
         exp1_data["holdout_runs"] = hold_runs
         exp1_data["holdout_summary"] = hold_summary
         exp1_path.write_text(
@@ -775,6 +824,8 @@ def main() -> None:
             project_id=project_id,
             bucket_name=bucket_name,
             gt_cache=gt_all,
+            model_id=model_id,
+            thinking_level=thinking_level,
             max_workers=args.workers,
         )
 
@@ -783,14 +834,24 @@ def main() -> None:
         combined_reused: list[dict[str, Any]] = []
         reused_qids: set[str] = set()
         for r in exp1_data.get("dev_runs", []):
-            if r["version"] == "v3" and r.get("trial", 1) == 1:
+            if (
+                r["version"] == "v3"
+                and r.get("trial", 1) == 1
+                and r.get("model_id") == model_id
+                and r.get("thinking_level") == thinking_level
+            ):
                 cloned = dict(r)
                 cloned["mode"] = "combined"
                 cloned["reused_from_exp1"] = True
                 combined_reused.append(cloned)
                 reused_qids.add(r["query_id"])
         for r in exp1_data.get("holdout_runs", []):
-            if r["version"] == "v3" and r.get("trial", 1) == 1:
+            if (
+                r["version"] == "v3"
+                and r.get("trial", 1) == 1
+                and r.get("model_id") == model_id
+                and r.get("thinking_level") == thinking_level
+            ):
                 cloned = dict(r)
                 cloned["mode"] = "combined"
                 cloned["reused_from_exp1"] = True
@@ -814,6 +875,8 @@ def main() -> None:
                 project_id=project_id,
                 bucket_name=bucket_name,
                 gt_cache=gt_all,
+                model_id=model_id,
+                thinking_level=thinking_level,
                 max_workers=args.workers,
             )
             combined_reused.extend(fresh_combined)
@@ -824,6 +887,8 @@ def main() -> None:
             for mode in ("before_raw", "agents_only", "okf_only", "combined")
         }
         exp2_data = {
+            "model_id": model_id,
+            "thinking_level": thinking_level,
             "mode_runs": all_mode_runs,
             "mode_summary": mode_summary,
         }
@@ -859,13 +924,20 @@ def main() -> None:
                 project_id=project_id,
                 bucket_name=bucket_name,
                 gt_cache=gt_nat,
+                model_id=model_id,
+                thinking_level=thinking_level,
                 max_workers=args.workers,
             )
             nat_summary = {
                 mode: aggregate_metrics([r for r in nat_runs if r.get("mode") == mode])
                 for mode in ("before_raw", "combined")
             }
-            exp2b_data = {"mode_runs": nat_runs, "mode_summary": nat_summary}
+            exp2b_data = {
+                "model_id": model_id,
+                "thinking_level": thinking_level,
+                "mode_runs": nat_runs,
+                "mode_summary": nat_summary,
+            }
             nat_path.write_text(
                 json.dumps(
                     _sanitize_payload(exp2b_data, project_id, bucket_name),

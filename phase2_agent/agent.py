@@ -21,7 +21,8 @@ from pydantic import BaseModel, Field
 from phase2_agent.tools_bq import BigQueryToolKit
 from phase2_agent.tools_gcs import DEFAULT_GCS_PREFIX, GCSToolKit
 
-DEFAULT_MODEL_ID = "gemini-3.8-flash"
+DEFAULT_MODEL_ID = "gemini-4-hydrogen"
+DEFAULT_THINKING_LEVEL = "medium"
 DEFAULT_LOCATION = "global"
 DEFAULT_TIMEOUT_SECONDS = 90.0
 DEFAULT_RECURSION_LIMIT = 36
@@ -75,6 +76,8 @@ class AgentRunResult(BaseModel):
     version: AgentVersion
     enable_agents: bool
     enable_okf: bool
+    model_id: str = DEFAULT_MODEL_ID
+    thinking_level: str | None = DEFAULT_THINKING_LEVEL
     response: AgentResponse | None = None
     error: str | None = None
     executed_sqls: list[dict[str, Any]] = Field(default_factory=list)
@@ -310,16 +313,19 @@ def _create_default_llm(
     project_id: str,
     model_id: str = DEFAULT_MODEL_ID,
     location: str = DEFAULT_LOCATION,
+    thinking_level: str | None = DEFAULT_THINKING_LEVEL,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> ChatGoogleGenerativeAI:
-    return ChatGoogleGenerativeAI(
-        model=model_id,
-        vertexai=True,
-        project=project_id,
-        location=location,
-        temperature=0,
-        timeout=timeout,
-    )
+    kwargs: dict[str, Any] = {
+        "model": model_id,
+        "vertexai": True,
+        "project": project_id,
+        "location": location,
+        "timeout": timeout,
+    }
+    if thinking_level:
+        kwargs["thinking_level"] = thinking_level
+    return ChatGoogleGenerativeAI(**kwargs)
 
 
 def build_agent(
@@ -332,6 +338,7 @@ def build_agent(
     gcs_prefix: str = DEFAULT_GCS_PREFIX,
     model_id: str = DEFAULT_MODEL_ID,
     location: str = DEFAULT_LOCATION,
+    thinking_level: str | None = DEFAULT_THINKING_LEVEL,
     llm: Any | None = None,
     bq_client: Any | None = None,
     storage_client: Any | None = None,
@@ -378,6 +385,7 @@ def build_agent(
         project_id=resolved_project,
         model_id=model_id,
         location=location,
+        thinking_level=thinking_level,
     )
 
     inner_agent = create_agent(
@@ -435,6 +443,7 @@ def run_agent(
     gcs_prefix: str = DEFAULT_GCS_PREFIX,
     model_id: str = DEFAULT_MODEL_ID,
     location: str = DEFAULT_LOCATION,
+    thinking_level: str | None = DEFAULT_THINKING_LEVEL,
     recursion_limit: int = DEFAULT_RECURSION_LIMIT,
     llm: Any | None = None,
     bq_client: Any | None = None,
@@ -452,6 +461,7 @@ def run_agent(
         gcs_prefix=gcs_prefix,
         model_id=model_id,
         location=location,
+        thinking_level=thinking_level,
         llm=llm,
         bq_client=bq_client,
         storage_client=storage_client,
@@ -493,6 +503,8 @@ def run_agent(
         version=version,
         enable_agents=enable_agents,
         enable_okf=enable_okf,
+        model_id=model_id,
+        thinking_level=thinking_level,
         response=response_obj,
         error=error_msg,
         executed_sqls=bq_toolkit.executed_sqls,

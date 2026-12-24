@@ -72,13 +72,15 @@ ROUTE_CLASSES: tuple[str, ...] = (
 # Public Vertex AI Global pricing (USD per 1M tokens, Dec 2026) keyed by model ID.
 MODEL_PRICING_USD_PER_1M: dict[str, tuple[float, float]] = {
     "deterministic-local": (0.0, 0.0),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
     "gemini-3.8-flash": (0.75, 3.75),
     "gemini-4-hydrogen": (1.50, 7.50),
+    "gemini-helium": (1.50, 7.50),
     "gemini-4-neon": (3.00, 15.00),
-    "gemini-4-carbon": (6.00, 30.00),
+    "gemini-4-carbon": (4.00, 20.00),
 }
-EST_INPUT_USD_PER_1M = 0.75
-EST_OUTPUT_USD_PER_1M = 3.75
+EST_INPUT_USD_PER_1M = 1.50
+EST_OUTPUT_USD_PER_1M = 7.50
 
 RouteClass = Literal[
     "finance_analytics",
@@ -297,16 +299,19 @@ def _create_llm(
     project_id: str,
     model_id: str = DEFAULT_ROUTER_MODEL_ID,
     location: str = DEFAULT_LOCATION,
+    thinking_level: str | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> ChatGoogleGenerativeAI:
-    return ChatGoogleGenerativeAI(
-        model=model_id,
-        vertexai=True,
-        project=project_id,
-        location=location,
-        temperature=0,
-        timeout=timeout,
-    )
+    kwargs: dict[str, Any] = {
+        "model": model_id,
+        "vertexai": True,
+        "project": project_id,
+        "location": location,
+        "timeout": timeout,
+    }
+    if thinking_level:
+        kwargs["thinking_level"] = thinking_level
+    return ChatGoogleGenerativeAI(**kwargs)
 
 
 def score_ops_query(
